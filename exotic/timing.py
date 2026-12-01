@@ -405,6 +405,12 @@ def calculate_timestamp_tmid_difference(fit, selections):
             else:  # The command-line launcher also supports flat imports.
                 from api.elca import get_flux_baseline
             model *= get_flux_baseline(params)
+        elif 'pier_side_groups' in context:
+            if __package__:
+                from .api.elca import replay_pier_flux_baseline
+            else:
+                from api.elca import replay_pier_flux_baseline
+            model *= replay_pier_flux_baseline(model, context)
         else:
             mask = context['baseline_static_mask'] & np.isfinite(model) & (model != 0)
             denom = np.sum(context['baseline_weights'][mask]*model[mask]**2)

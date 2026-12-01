@@ -22,7 +22,8 @@ def _conditional_orbit_draws(fit, ecc, omega, values, weights):
                    and getattr(method, '__module__', '').split('.')[-1] == 'elca')
     model_native = ((law == 'claret' and base.get('_claret_backend','cpp') == 'cpp')
                     or (law == 'hybrid4' and base.get('_hybrid4_backend','numpy') == 'cpp'))
-    backend = getattr(fit, '_orbital_replay_backend', 'cpp' if known_model and model_native else 'python')
+    native_supported = known_model and model_native and 'pier_side_groups' not in fit.orbital_likelihood_context
+    backend = getattr(fit, '_orbital_replay_backend', 'cpp' if native_supported else 'python')
     if backend == 'python':
         return _conditional_orbit_draws_python(fit,ecc,omega,values,weights)
     if backend != 'cpp':
@@ -79,6 +80,9 @@ def _conditional_orbit_draws_python(fit, ecc, omega, values, weights):
         elif context['has_free_flux_baseline']:
             from exotic.api.elca import get_flux_baseline
             model *= get_flux_baseline(physical)
+        elif 'pier_side_groups' in context:
+            from exotic.api.elca import replay_pier_flux_baseline
+            model *= replay_pier_flux_baseline(model, context)
         else:
             mask = context['baseline_static_mask'] & np.isfinite(model) & (model != 0)
             denom = np.sum(context['baseline_weights'][mask] * model[mask] ** 2)

@@ -41,11 +41,10 @@ def test_cpp_reports_native_domain_error_without_crossing_the_c_abi(cpp):
 def test_missing_cpp_library_is_an_explicit_error(tmp_path, monkeypatch):
     limbdarkfast_cpp._library.cache_clear()
     with monkeypatch.context() as patch:
-        patch.setattr(limbdarkfast_cpp, 'library_path', lambda: tmp_path/'absent.dll')
         # Exercise the load error independently of the source-build tests. A
         # synthetic missing-library path must not start a real compiler here.
-        patch.setattr(limbdarkfast_cpp, 'ensure_hybrid4_native', lambda **kwargs: None)
-        with pytest.raises(RuntimeError, match='scripts/build_hybrid4_cpp.py'):
+        patch.setattr(limbdarkfast_cpp, 'ensure_hybrid4_native', lambda: tmp_path/'absent.dll')
+        with pytest.raises(RuntimeError, match=r'Cannot load C\+\+ hybrid4 library .*absent\.dll'):
             limbdarkfast_cpp.hybrid4_flux([0.2],0.1,[0.3,0.2,0.1,0.05])
     limbdarkfast_cpp._library.cache_clear()
 

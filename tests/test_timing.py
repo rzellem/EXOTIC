@@ -85,9 +85,27 @@ def test_barycentric_start_comment_gets_exposure_midpoint_offset():
     assert (row['_instant'].tdb.jd-hdr['BJD_TDB'])*86400==pytest.approx(30,abs=.0001)
 
 
-def test_verified_raw_timestamp_preferred_to_ambiguous_bjd():
+def test_legacy_bjd_precedes_raw_timestamp_and_still_reports_ambiguity():
     hdr = fits.Header({'BJD': 2459377.723311811, 'DATE-AVG': '2021-06-12T03:00:00.123'})
-    assert select_exposure_timestamp(hdr, 60)['selected']['source'] == 'DATE-AVG'
+    result = select_exposure_timestamp(hdr, 60)
+    assert result['selected']['source'] == 'BJD'
+    assert result['selected']['ambiguous_standard'] is True
+    assert result['candidates'][1]['source'] == 'DATE-AVG'
+
+
+def test_explicit_bjd_tdb_midpoint_precedes_more_precise_utc_and_other_bjd_scales():
+    hdr = fits.Header({'BJD_TDB': '2461374.966666220687',
+                       'BJD_UTC': '2461374.965865',
+                       'TIMESYS': 'UTC',
+                       'DATE-OBS': '2026-11-30T11:04:26.383000',
+                       'DATE-END': '2026-11-30T11:04:36.383000'})
+    result = select_exposure_timestamp(hdr, 10)
+    selected = result['selected']
+    raw = next(row for row in result['candidates'] if row['frame'] == 'JD')
+    assert selected['source'] == 'BJD_TDB'
+    assert selected['_instant'].tdb.jd == float(hdr['BJD_TDB'])
+    assert raw['source'] == 'DATE-OBS/DATE-END'
+    assert raw['precision_seconds'] < selected['precision_seconds']
 
 
 def test_explicit_bjd_utc_converts_clock_without_repeating_light_time():

@@ -15821,9 +15821,13 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
     diagnostic['bjd_tdb'] = bjd_tdb if np.isfinite(bjd_tdb) else None
     diagnostic['jd_utc'] = jd_utc if np.isfinite(jd_utc) else None
     if chosen:
-        diagnostic['conversion'] = ('barycentric_clock_only' if chosen['frame'] == 'BJD'
-                                    else 'observatory_to_barycentre_and_clock')
+        if chosen['frame'] != 'BJD':
+            diagnostic['conversion'] = 'observatory_to_barycentre_and_clock'
+        else:
+            diagnostic['conversion'] = 'none' if chosen['scale'] == 'TDB' else 'barycentric_clock_only'
         diagnostic['total_conversion_seconds'] = (bjd_tdb-chosen['jd_in_source_scale'])*86400
+        if chosen['frame'] == 'BJD':
+            return bjd_tdb, jd_utc, diagnostic
         rows = selection['candidates']
         date = next((row for row in rows if row['source'] == 'DATE-OBS/DATE-END'), None)
         mjd = next((row for row in rows if row['source'] == 'MJD-OBS/DATE-END'), None)
@@ -15832,10 +15836,7 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
         if mjd is None:
             mjd = next((row for row in rows if row['source'].startswith('MJD-OBS+EXPTIME')), None)
         if date and mjd:
-            if date['frame'] == 'BJD' and mjd['frame'] == 'BJD':
-                converted = [date['_instant'].tdb.jd, mjd['_instant'].tdb.jd]
-            else:
-                converted = convert_jd_to_bjd([date['jd_utc'], mjd['jd_utc']], p_dict, info_dict)
+            converted = convert_jd_to_bjd([date['jd_utc'], mjd['jd_utc']], p_dict, info_dict)
             diagnostic['mjd_date_comparison'] = {
                 'date_obs_source':date['source'], 'mjd_obs_source':mjd['source'],
                 'date_obs_bjd_tdb':float(converted[0]), 'mjd_obs_bjd_tdb':float(converted[1]),
@@ -37149,7 +37150,7 @@ def _main_impl():
                 userpDict['dec'] = pDict['dec']
             # time sort images
             times, jd_times, header_exptimes, timestamp_selections = [], [], [], []
-            log_info(f"Reading FITS timestamps and converting to BJD_TDB for {len(inputfiles)} frame(s).")
+            log_info(f"Reading FITS timestamps for {len(inputfiles)} frame(s).")
             for file_index, file in enumerate(inputfiles):
                 plateStatus.setCurrentFilename(file)
                 header = read_reduction_image_header(file)
@@ -37162,7 +37163,7 @@ def _main_impl():
                 header_exptimes.append(get_exp_time(header))
                 completed = file_index + 1
                 if completed == len(inputfiles) or completed % 25 == 0:
-                    log_info(f"Timestamp conversion progress: {completed}/{len(inputfiles)}")
+                    log_info(f"Timestamp progress: {completed}/{len(inputfiles)}")
 
             timestamp_report_path = Path(exotic_infoDict['save']) / 'TimestampSelection.json'
             timestamp_report_path.write_text(json.dumps(timestamp_selections, indent=2), encoding='utf-8')
@@ -37177,7 +37178,7 @@ def _main_impl():
                                                 for row in timestamp_selections),
                 'precision_basis': 'Stored decimal resolution; physical clock/shutter accuracy is not calibrated.',
             }
-            log_info(f"Timestamp selection by stored precision: {selected_sources}. Details: {timestamp_report_path}")
+            log_info(f"Timestamp sources: {selected_sources}.")
 
             extension = 0
             plateStatus.setCurrentFilename(inputfiles[0])

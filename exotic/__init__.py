@@ -42,6 +42,15 @@ from pathlib import Path
 from importlib import import_module
 import sys
 
+if sys.platform == 'win32':
+    import os
+    from sysconfig import get_platform
+
+    _dll_dir = Path(__file__).resolve().parent / 'api' / 'native' / get_platform().replace('-', '_')
+    if _dll_dir.is_dir():
+        # Keep the directory registered while Windows imports native dependencies.
+        _dll_directory = os.add_dll_directory(str(_dll_dir))
+
 # Extend PYTHONPATH to include current directory and parent directory
 # This ensures imports can find modules in the current package structure
 path_update = ['.', str(Path(__file__).resolve().parent)]

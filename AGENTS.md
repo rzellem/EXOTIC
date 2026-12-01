@@ -1,5 +1,13 @@
 # EXOTIC repository instructions
 
+## Keep the Windows hybrid4 DLL current
+
+- Rebuild the bundled x64 DLL when changing hybrid4 C++ sources, headers, the
+  native ABI, or Windows compiler options. Follow the [maintainer build
+  instructions](scripts/README.md#rebuild-the-windows-hybrid4-dll) and keep the
+  DLL and `build_info.json` with the source changes. Windows users load this
+  binary directly from the checkout or wheel.
+
 ## Keep the Colab wheel current
 
 - Whenever you change EXOTIC Python code, native code, or packaging inputs used

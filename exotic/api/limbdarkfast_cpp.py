@@ -1,6 +1,6 @@
 """NumPy/ctypes interface to EXOTIC's native Claret and hybrid4 models.
 
-The bundled library is built automatically when missing or older than its sources.
+Windows uses the bundled DLL. Unix source checkouts build the library as needed.
 No Python extension installation or additional Python dependency is needed.
 An explicitly requested C++ evaluation raises if its library cannot be loaded;
 it never substitutes the NumPy implementation.
@@ -9,28 +9,26 @@ import ctypes
 from functools import lru_cache
 
 import numpy as np
-from .native_build import ABI_VERSION, NATIVE, ensure_hybrid4_native, library_filename
+from .native_build import ABI_VERSION, NATIVE, ensure_hybrid4_native, library_subpath
 
 
 def library_path():
-    return NATIVE / library_filename()
+    return NATIVE / library_subpath()
 
 
 @lru_cache(maxsize=1)
 def _library():
-    path = library_path()
-    ensure_hybrid4_native(output_dir=path.parent)
+    path = ensure_hybrid4_native()
     try:
         library = ctypes.CDLL(str(path))
     except OSError as exc:
         raise RuntimeError(
-            f'Cannot load C++ hybrid4 library {path}. Build it from the repository '
-            'console with: python scripts/build_hybrid4_cpp.py'
+            f'Cannot load C++ hybrid4 library {path}: {exc}'
         ) from exc
     library.exotic_hybrid4_abi_version.argtypes = []
     library.exotic_hybrid4_abi_version.restype = ctypes.c_int
     if library.exotic_hybrid4_abi_version() != ABI_VERSION:
-        raise RuntimeError('C++ hybrid4 ABI differs from this checkout; rebuild with scripts/build_hybrid4_cpp.py.')
+        raise RuntimeError(f'C++ hybrid4 ABI differs from this EXOTIC version: {path}')
     array = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags='C_CONTIGUOUS')
     library.exotic_hybrid4_flux.argtypes = [
         ctypes.c_size_t, array, array, array, array, ctypes.c_char_p, ctypes.c_size_t,

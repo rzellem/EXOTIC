@@ -21102,7 +21102,9 @@ def transformation(image_data, file_name, roi=1, report_failure=True, reference_
         if np.all(np.isfinite(shift)) and np.isfinite(error):
             max_shift = max(abs(shift[0]), abs(shift[1]))
             if max_shift <= max(roi_current.shape):
-                fft_tform = SimilarityTransform(scale=1, rotation=0, translation=[-shift[1], -shift[0]])
+                # phase_cross_correlation(current, reference) returns the shift that moves the reference onto the
+                # current frame, so the reference-to-current transform uses it with a positive sign.
+                fft_tform = SimilarityTransform(scale=1, rotation=0, translation=[shift[1], shift[0]])
                 fft_high_confidence = error <= 0.1 and max_shift <= max(roi_current.shape) * 0.25
                 _record_transform_stage_timing('fft_translation', perf_counter() - stage_start, True)
                 if fft_high_confidence:

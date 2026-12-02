@@ -30,9 +30,9 @@ def test_reduction_stage_timer_logs_step_and_total_elapsed_seconds(monkeypatch):
     ]
 
 
-def test_end_commented_date_obs_keeps_mjd_obs_comparison():
-    hdr = fits.Header([('TIMEREF', 'SOLARSYSTEM'),
-                       ('DATE-OBS', '2026-01-03T01:42:44.309', 'Time end of exposure'),
+def test_end_commented_date_obs_keeps_mjd_obs_comparison(monkeypatch):
+    monkeypatch.setattr(exotic_module, "convert_jd_to_bjd", lambda times, p_dict, info_dict: list(times))
+    hdr = fits.Header([('DATE-OBS', '2026-01-03T01:42:44.309', 'Time end of exposure'),
                        ('MJD-OBS', 61043.0713461), ('EXPTIME', 10)])
     _, _, diagnostic = exotic_module.image_timestamp_solution(hdr, {}, {})
     assert diagnostic['mjd_date_comparison']['date_obs_source'] == 'DATE-OBS-EXPTIME/2'

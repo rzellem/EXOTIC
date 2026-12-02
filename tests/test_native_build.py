@@ -7,6 +7,7 @@ import platform
 import runpy
 import subprocess
 import sys
+from sysconfig import get_platform
 import time
 
 import pytest
@@ -61,6 +62,7 @@ def test_wheel_extraction_times_do_not_require_a_compiler(tmp_path, monkeypatch)
     metadata_path = tmp_path / 'build_info.json'
     metadata = json.loads(metadata_path.read_text())
     metadata['packaged'] = True
+    metadata['platform_tag'] = get_platform()
     metadata_path.write_text(json.dumps(metadata))
     # A wheel can be extracted with its header newer than the compiled library.
     header = tmp_path / 'limbdarkfast.hpp'
@@ -69,6 +71,24 @@ def test_wheel_extraction_times_do_not_require_a_compiler(tmp_path, monkeypatch)
     os.utime(header, ns=(stamp, stamp))
     native_build.ensure_hybrid4_native(source_dir=tmp_path, output_dir=tmp_path)
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(get_platform() != 'win-amd64', reason='Windows x64 DLL')
+def test_windows_checkout_never_compiles_at_runtime(tmp_path, monkeypatch):
+    bundled = limbdarkfast_cpp.library_path()
+    assert bundled.is_file()
+
+    def unexpected_compile(*args):
+        pytest.fail('Loading the Windows checkout must not compile the DLL')
+
+    monkeypatch.setattr(native_build, '_compile', unexpected_compile)
+    assert native_build.ensure_hybrid4_native() == bundled
+    assert limbdarkfast_cpp.hybrid4_flux([2.0], 0.1, [0.3, 0.2, 0.1, 0.05])[0] == 1.0
+
+    monkeypatch.setattr(native_build, 'NATIVE', tmp_path)
+    with pytest.raises(RuntimeError, match='bundled hybrid4 DLL is missing or incompatible'):
+        native_build.ensure_hybrid4_native()
+    assert not list(tmp_path.iterdir())
 
 
 def test_changed_sources_rebuild_and_force_rebuilds(tmp_path, monkeypatch):
@@ -115,25 +135,32 @@ def test_package_build_supplies_binary_and_metadata(tmp_path, monkeypatch, inpla
     builder = module['native_build']
     source_output = tmp_path / 'source/exotic/api/native'
     source_output.mkdir(parents=True)
-    monkeypatch.setattr(builder, 'NATIVE', source_output)
     calls = fake_compiler(monkeypatch)
     monkeypatch.setattr(builder, '_compile', native_build._compile)
+    windows = sys.platform == 'win32'
+    if not windows:
+        monkeypatch.setattr(builder, 'NATIVE', source_output)
     dist = Distribution(dict(packages=['exotic', 'exotic.api'],
                              package_dir={'': str(tmp_path / 'source')},
-                             ext_modules=[Extension('exotic.api.native.limbdarkfast', sources=[])]))
+                             ext_modules=[Extension(module['EXTENSION_NAME'], sources=[])]))
     cmd = module['Hybrid4BuildExt'](dist)
     cmd.build_lib = str(tmp_path / 'built')
     cmd.build_temp = str(tmp_path / 'obj')
     cmd.inplace = inplace
     cmd.ensure_finalized()
     cmd.run()
-    built = tmp_path / 'built/exotic/api/native' / builder.library_filename()
+    built = tmp_path / 'built/exotic/api/native' / builder.library_subpath()
     assert built.is_file()
     assert str(built.parent / 'build_info.json') in cmd.get_outputs()
-    if inplace:
+    assert json.loads((built.parent / 'build_info.json').read_text())['abi_version'] == native_build.ABI_VERSION
+    if windows:
+        for name in builder.WINDOWS_RUNTIME_DLLS:
+            assert (built.parent / name).is_file()
+            assert str(built.parent / name) in cmd.get_outputs()
+    elif inplace:
         assert (source_output / builder.library_filename()).is_file()
         assert json.loads((source_output / 'build_info.json').read_text())['abi_version'] == native_build.ABI_VERSION
-    assert len(calls) == 1
+    assert len(calls) == (0 if windows else 1)
 
 
 @pytest.mark.parametrize('platform_tag', ['linux_x86_64', 'win_amd64', 'macosx_11_0_arm64'])

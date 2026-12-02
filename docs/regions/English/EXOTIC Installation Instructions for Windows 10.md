@@ -1,19 +1,28 @@
 # Install EXOTIC on Windows
 
-The native hybrid4 transit backend builds automatically during source
-installation and, when needed, on first use from a checkout. Install Visual Studio Build Tools with the **Desktop development with C++** workload and Windows SDK once.
-Platform wheels already include their native library. To prepare the backend
-before a bulk run, use `python -m exotic.api.native_build` in the active EXOTIC
-environment. Unchanged builds are reused; compiler failures are reported.
-Repository launchers run the checkout directly without reinstalling packages.
-
-
 EXOTIC requires **Python 3.12 or newer**. The repository includes Windows x64
-UltraNest wheels for CPython 3.12, 3.13, and 3.14, plus a SEP wheel for 3.14.
+builds of the hybrid4 backend and its dependency wheels. EXOTIC automatically
+loads the bundled DLL and the companion Microsoft runtime DLLs from the
+extracted folder. Standard x64 Python is sufficient for this native setup.
+UltraNest wheels are available for CPython 3.12, 3.13, and 3.14, plus a SEP
+wheel for 3.14.
 The instructions below use the latest Python 3.14 maintenance release.
 See the [wheelhouse README](../../../wheelhouse/README.md) for details.
 
 ## Create a Python environment
+
+If you already use Anaconda or Miniconda, run the following in Anaconda Prompt,
+one command at a time. Wait for `conda create` to finish before activating.
+
+```bat
+conda create -n exotic python=3.14 pip
+conda activate exotic
+```
+
+Once the prompt shows `(exotic)`, continue to
+[Install and launch EXOTIC](#install-and-launch-exotic).
+
+### Python install manager
 
 Install the [Python install manager](https://www.python.org/downloads/windows/)
 if you do not already have it. Open **Command Prompt** and install or update the
@@ -47,49 +56,44 @@ CPython on x64; ARM64 and free-threaded Python (`3.14t`) use different wheel tag
 
 ## Install and launch EXOTIC
 
-Download and extract the [EXOTIC source repository](https://github.com/rzellem/EXOTIC/archive/refs/heads/main.zip),
-or use an existing checkout. Keep the `wheelhouse` folder alongside the launcher.
-In the same Command Prompt, change to the extracted repository directory. To
-install this checkout, including its current Python 3.14 support, run:
+Download the [Magic branch ZIP](https://github.com/rzellem/EXOTIC/archive/refs/heads/michael_fitzgeralds_wonderful_branch_of_magic.zip)
+and choose **Extract All** in File Explorer. Select your **Downloads** folder
+as the destination. The ZIP already contains an EXOTIC folder.
+
+In the same prompt, with the EXOTIC environment active, run these commands one
+at a time. If you extracted somewhere else, use the path to the folder that
+contains `requirements.txt`, `wheelhouse`, and the `exotic` directory.
 
 ```bat
-python -m pip install --find-links wheelhouse --only-binary=ultranest -e .
-python -m pip check
-exotic --help
-exotic-gui
+cd /d "%USERPROFILE%\Downloads\EXOTIC-michael_fitzgeralds_wonderful_branch_of_magic"
+python -m pip install --find-links wheelhouse --only-binary=ultranest,sep -r requirements.txt
+python -m exotic.exotic --help
 ```
 
-The pip command offers the bundled wheels and requires a binary UltraNest
-package, avoiding a local UltraNest source build. The bundled SEP wheel also
-avoids compiling that dependency on Python 3.14. `exotic` is the command-line
-interface; `exotic-gui` opens the graphical interface supplied by the same
-environment.
-
-Alternatively, run `run_exotic_windows.bat` to install or update the **published
-EXOTIC package** and then open its GUI. The launcher uses the active environment's
-Python for both pip and the GUI. Installation errors stop the launch and are
-shown in the terminal.
+Pip installs the dependencies and uses the bundled UltraNest and SEP wheels
+when they match your Python. The `python -m exotic.exotic` command runs EXOTIC
+from the extracted folder. This workflow requires no Git installation.
 
 ## Run EXOTIC again
 
-In a new Command Prompt, activate the same environment:
+In a new prompt, activate the same environment with `conda activate exotic` or
+`"%USERPROFILE%\.venvs\exotic314\Scripts\activate.bat"`, depending on how you
+created it. Return to the extracted folder. For a reduction with an existing
+initialization file, run:
 
 ```bat
-"%USERPROFILE%\.venvs\exotic314\Scripts\activate.bat"
-exotic-gui
+python -m exotic.exotic --reduce "C:\path\to\inits.json"
 ```
 
-Use `exotic` for the command-line interface. For an editable checkout install,
-source edits are used directly; rerun its pip install command when dependencies
-change. The batch launcher updates to the published package instead.
+Rerun the pip install command after updating EXOTIC if the dependencies change.
 
 The activation commands above are for Command Prompt. In PowerShell, activate
 with `& "$env:USERPROFILE\.venvs\exotic314\Scripts\Activate.ps1"`. You can also
 use the environment without activation or changing PowerShell execution policy:
 
 ```powershell
-& "$env:USERPROFILE\.venvs\exotic314\Scripts\python.exe" -m pip install --find-links wheelhouse --only-binary=ultranest -e .
-& "$env:USERPROFILE\.venvs\exotic314\Scripts\exotic-gui.exe"
+& "$env:USERPROFILE\.venvs\exotic314\Scripts\python.exe" -m pip install --find-links wheelhouse --only-binary=ultranest,sep -r requirements.txt
+& "$env:USERPROFILE\.venvs\exotic314\Scripts\python.exe" -m exotic.exotic --help
 ```
 
 The [repository README](../../../README.md) also covers Conda, Google Colab,

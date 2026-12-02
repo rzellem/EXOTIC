@@ -110,8 +110,8 @@ Numba 0.64.0, Bokeh 3.8.2, SciPy 1.16.3, Astropy 7.2.3, Matplotlib 3.10.0
 and scikit-image 0.25.2. An incompatible or absent dependency is resolved
 by pip normally. Setup also reports the manifest, binary-download and pip
 installation times; the small bootstrap dependencies use one pip invocation.
-Installing those wheels avoids rebuilding either native component. Installing EXOTIC from a Git
-URL is a source install and still compiles the backend. See
+Installing those wheels avoids rebuilding either native component. Installing
+from a Git URL on Linux or macOS compiles the backend. See
 [the wheel-building instructions](scripts/README.md#prebuilt-colab-wheels).
 
 The Colab wheelhouse also includes prebuilt imreg-dft and slimmer Astroquery,
@@ -124,13 +124,11 @@ Colab base. Downloads use four workers, pip checks dependencies without
 package-index queries, and install-time Python bytecode compilation is
 disabled. Compatible preinstalled Colab libraries are still retained.
 
-A C++ compiler is needed when building from source: MSVC **Desktop development
-with C++** on Windows, Xcode Command Line Tools on macOS, or `g++`/`clang++` on
-Linux. Linux/Colab builds use the available compiler; if none is installed,
-install your distribution's C++ build tools once before setup. No extra Python
-dependency or sibling checkout is required. Compiler failures are reported;
-there is no automatic NumPy substitution. Compilation time is separate from
-reported fit time. The kernel uses double precision without fast-math.
+Windows x64 runs the prebuilt hybrid4 DLL shipped with the repository.
+The DLL includes its C++ runtime, and EXOTIC loads the companion runtime DLLs
+for Python dependencies from the same folder. Linux and macOS source builds
+use the available C++ compiler. Compilation time is separate from reported fit
+time. The kernel uses double precision without fast-math.
 Comparison JSON records this separately as `backend_setup_seconds` and identifies
 the backend for each law. For reference checks, the internal Claret setting
 `_claret_backend='python'` selects the original evaluator, and
@@ -161,19 +159,10 @@ non-2D compatibility cases retain their reference implementation. The full
 reduction benchmark's `--preparation-backend python` selects the previous
 preparation path while retaining the chosen photometry and likelihood backends.
 
-You can prepare or force a rebuild from the repository console:
-
-```powershell
-.\.venv\Scripts\python.exe -m exotic.api.native_build
-.\.venv\Scripts\python.exe -m exotic.api.native_build --force
-```
-
-On Linux/macOS use `python -m exotic.api.native_build` in the existing environment.
-The compatibility command `python scripts/build_hybrid4_cpp.py` does the same
-work. Build products stay under `exotic/api/native`. Repository GUI launchers
-run this checkout with the active Python environment and do not reinstall
-EXOTIC or its dependencies on every launch. Install missing dependencies
-separately using the installation instructions below.
+Use `python -m exotic.api.native_build` to prepare or check the backend from
+the repository console. Maintainers can [refresh the Windows DLL](scripts/README.md#rebuild-the-windows-hybrid4-dll)
+after changing native sources. Repository GUI launchers use the active Python
+environment. Install dependencies using the instructions below.
 
 Comparison JSON references its CSV and PNG by relative filename, so copying or
 archiving the complete result directory preserves those links. Keep all
@@ -205,41 +194,39 @@ or [Linux](docs/regions/English/EXOTIC-Installation-Instructions-for-Linux.md).
 On Windows, the [Windows installation guide](<docs/regions/English/EXOTIC Installation Instructions for Windows 10.md>)
 covers using the bundled CPython 3.12/3.13/3.14 x64 UltraNest wheels.
 
-You can also install EXOTIC with Conda as follows:
+To install EXOTIC from the Magic branch with Conda:
 
 1. Install [Anaconda](https://www.anaconda.com/products/distribution) or [Miniconda](https://docs.conda.io/en/latest/miniconda.html) (a minimal version of Anaconda) on your computer.
-2. Create a new virtual environment and activate it:
+2. Create and activate the environment. Run each command on its own line and
+   wait for `conda create` to finish before running `conda activate`.
 
    ```
    conda create -n exotic python=3.14 pip
    conda activate exotic
    ```
-3. Install EXOTIC and its dependencies. On macOS and Linux:
+3. Download and extract the [Magic branch ZIP](https://github.com/rzellem/EXOTIC/archive/refs/heads/michael_fitzgeralds_wonderful_branch_of_magic.zip).
+   In the active environment, change to the extracted folder containing
+   `requirements.txt`, `wheelhouse`, and the `exotic` directory.
+4. Install the dependencies. On macOS and Linux:
    ```
-   python -m pip install exotic
+   python -m pip install -r requirements.txt
    ```
-   On Windows, run this from the EXOTIC checkout so pip can use the bundled
-   native wheels in the active Conda environment:
+   On Windows, use the bundled native wheels:
    ```
-   python -m pip install --find-links wheelhouse --only-binary=ultranest -e .
+   python -m pip install --find-links wheelhouse --only-binary=ultranest,sep -r requirements.txt
    ```
-4. MPI support is optional but recommended when your computer already has a compatible MPI runtime, or when you have permission to install one. It can support MPI-aware work in UltraNest and LDTk, but ordinary EXOTIC reductions run normally without it. EXOTIC detects working MPI support automatically; no EXOTIC setting is required. If an MPI runtime is available but `mpi4py` is not already installed, add the optional Python bindings with:
+5. If you have an MPI runtime and want MPI support in UltraNest and LDTk, add
+   the optional Python bindings. EXOTIC detects working MPI support automatically.
    ```
-   python -m pip install "exotic[mpi]"
+   python -m pip install "mpi4py>=4.1.2"
    ```
-   If you cannot install system software, skip this step; no core EXOTIC reduction capability is removed.
-5. (Optional) Run EXOTIC's graphical user interface (GUI):
+6. Check that the EXOTIC command line opens from the extracted folder:
    ```
-   exotic-gui
+   python -m exotic.exotic --help
    ```
 
-After installing EXOTIC, you can verify the installation by running the following command in your terminal or command prompt:
-
-```
-python -c "import exotic"
-```
-
-If EXOTIC is installed correctly, you should not see any error messages. You can now start using EXOTIC by following the [examples](https://github.com/rzellem/EXOTIC/tree/main/examples) provided in the repository or by using our [sample dataset](https://github.com/rzellem/EXOTIC_sampledata/releases/). **If you're a new user**, we recommend starting with the beginner tutorial in Google Colab and then following our installation instructions for your operating system.
+Try a reduction using the [examples](examples) or the
+[sample dataset](https://github.com/rzellem/EXOTIC_sampledata/releases/).
 
 ## Google Colab Cloud
 
@@ -262,13 +249,13 @@ If those links are broken check our [website](https://exoplanets.nasa.gov/exopla
 
 The user community behind [Exoplanet Watch](https://exoplanets.nasa.gov/exoplanet-watch/about-exoplanet-watch/overview/) has created extensive documentation to help you get started with EXOTIC. We recommend you start with the following resources:
 
-- [Installation instructions](https://github.com/rzellem/EXOTIC/tree/main/docs) for Windows, Mac, and Linux.
+- [Installation instructions](docs/README.md) for Windows, Mac, and Linux.
 - [How to use EXOTIC on the Colab (video)](https://drive.google.com/file/d/10zlQRgT8iV3dSe0FVW7tiL-V86ewai_1/view)
 - [How to use EXOTIC on the Colab](http://docs.google.com/document/d/1GLnfX1DdGPpd1ArKNcoF2GGV6pwKR3aEYuwjSQlhiZQ/edit?usp=sharing)
 - [EXOTIC Tutorial (video)](https://drive.google.com/file/d/1x0kl8WtpEw9wS0JInbjVWvdzuTc9TTvS/view)
 - [Exoplanet Watch Observer's Manual](https://docs.google.com/document/d/1KrGKRElbA8VG98quocr6QRUeLtKtrjW4pgX8o1BXDjw/edit?usp=sharing)
 - [AI Chatbot for Exoplanet Watch](https://hf.co/chat/assistant/66c0cb652a9c7710cec9341c)
-- These documents [in other languages](https://github.com/rzellem/EXOTIC/tree/main/docs/regions)
+- These documents [in other languages](docs/regions)
 
 ## Sample Data
 We recommend you test exotic with a [sample dataset](https://github.com/rzellem/EXOTIC_sampledata/releases/) consisting of 142 `fits` files taken by a 6” telescope of the exoplanet HAT-P-32 b (V-mag = 11.44) observed on December 20, 2017. The telescope used to collect this dataset is part of the [MicroObservatory Robotic Telescope Network](http://microobservatory.org) operated by the Harvard-Smithsonian Center for Astrophysics.

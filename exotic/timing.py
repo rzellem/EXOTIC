@@ -228,10 +228,11 @@ def _timestamp_comment_role(header, key, role, *, barycentric):
 
 
 def select_exposure_timestamp(header, exposure_seconds):
-    """Rank all usable midpoint representations by stored precision.
+    """Prefer an existing barycentric timestamp and select a separate UTC time.
 
-    Declared reference/scale is preferred over an ambiguous generic BJD/TDB.
-    Ties favour an explicit midpoint, then start/end, then start+EXPTIME.
+    Within barycentric timestamps, prefer a declared standard and an explicit
+    BJD_TDB midpoint. For the remaining choices, compare stored precision and
+    favour an explicit midpoint over a derived one in a tie.
     No disagreement cutoff removes otherwise usable timestamps.
     """
     declared_scale = str(header.get('TIMESYS', 'UTC')).strip().lower()
@@ -332,7 +333,13 @@ def select_exposure_timestamp(header, exposure_seconds):
     if not candidates:
         return {'status': 'unavailable', 'selected': None, 'candidates': [], 'issues': issues}
     order = {'mid': 0, 'start_end_mid': 1, 'start_exposure_mid': 2, 'end_exposure_mid': 2}
-    candidates.sort(key=lambda row: (row['ambiguous_standard'], row['precision_seconds'], order[row['role']]))
+
+    def priority(row):
+        explicit_bjd_tdb = row['source'] in ('BJD_TDB', 'BJD-TDB') and row['role'] == 'mid'
+        return (row['frame'] != 'BJD', row['ambiguous_standard'], not explicit_bjd_tdb,
+                row['precision_seconds'], order[row['role']])
+
+    candidates.sort(key=priority)
     chosen = candidates[0]
     for row in candidates:
         row['jd_in_source_scale'] = float(row['_instant'].jd)
@@ -422,6 +429,12 @@ def calculate_timestamp_tmid_difference(fit, selections):
             else:  # The command-line launcher also supports flat imports.
                 from api.elca import get_flux_baseline
             model *= get_flux_baseline(params)
+        elif 'pier_side_groups' in context:
+            if __package__:
+                from .api.elca import replay_pier_flux_baseline
+            else:
+                from api.elca import replay_pier_flux_baseline
+            model *= replay_pier_flux_baseline(model, context)
         else:
             mask = context['baseline_static_mask'] & np.isfinite(model) & (model != 0)
             denom = np.sum(context['baseline_weights'][mask]*model[mask]**2)

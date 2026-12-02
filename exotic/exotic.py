@@ -142,9 +142,11 @@ except ImportError:
     from api import bad_pixels as bad_pixel_processing
     from api.bad_pixels import prepare_reference as prepare_bad_pixel_reference, repair_frame as repair_detector_pixels
 try:  # light curve numerics
-    from .api.elca import lc_fitter, transit, get_phase
+    from .api.elca import lc_fitter, transit, get_phase, solve_flux_baseline
+    from .pier_flip import find_pier_flips, normalize_pier_side, photometry_scatter, pier_flip_midpoints, pier_side_group
 except ImportError:  # package import
-    from api.elca import lc_fitter, transit, get_phase
+    from api.elca import lc_fitter, transit, get_phase, solve_flux_baseline
+    from pier_flip import find_pier_flips, normalize_pier_side, photometry_scatter, pier_flip_midpoints, pier_side_group
 try:  # output files
     from inputs import (
         CALIBRATION_MASTER_FILENAME_VARIANTS,
@@ -2731,18 +2733,20 @@ def compute_transit_qc_ktmf(summary):
 
 
 def infer_transit_qc_parameter_count(fit, allow_airmass_term):
+    groups = getattr(fit, 'pier_side_groups', None)
+    baseline_count = 1 if groups is None else len(np.unique(groups))
     bounds = getattr(fit, 'bounds', None)
     if isinstance(bounds, dict) and bounds:
         parameter_count = len(bounds)
         if 'a0' not in bounds and 'a1' not in bounds:
-            parameter_count += 1
+            parameter_count += baseline_count
         return max(int(parameter_count), 1)
 
     parameters = getattr(fit, 'parameters', {}) or {}
     errors = getattr(fit, 'errors', {}) or {}
     available_keys = set(parameters.keys()) | set(errors.keys())
 
-    parameter_count = 1  # profiled flux baseline
+    parameter_count = baseline_count
     if 'rprs' in available_keys:
         parameter_count += 1
     if 'tmid' in available_keys:
@@ -2754,7 +2758,8 @@ def infer_transit_qc_parameter_count(fit, allow_airmass_term):
     return max(parameter_count, 1)
 
 
-def fit_profiled_flat_null_model(data, dataerr, airmass, initial_a2=0.0, a2_bounds=None, allow_airmass_term=True):
+def fit_profiled_flat_null_model(data, dataerr, airmass, initial_a2=0.0, a2_bounds=None,
+                                allow_airmass_term=True, groups=None):
     data = np.asarray(data, dtype=float)
     dataerr = None if dataerr is None else np.asarray(dataerr, dtype=float)
     airmass = None if airmass is None else np.asarray(airmass, dtype=float)
@@ -2789,14 +2794,20 @@ def fit_profiled_flat_null_model(data, dataerr, airmass, initial_a2=0.0, a2_boun
         and not should_skip_airmass_fit(airmass)
     )
     result['used_airmass_term'] = use_airmass_term
-    result['param_count'] = 1 + int(use_airmass_term)
+    result['param_count'] = (1 if groups is None else len(np.unique(groups))) + int(use_airmass_term)
+
+    def baseline_model(systematics):
+        if groups is None:
+            baseline = solve_transit_qc_flux_baseline(systematics, data, dataerr)
+        else:
+            baseline = solve_flux_baseline(systematics, data, dataerr, groups=groups)
+        return baseline * systematics, float(np.median(baseline))
 
     if not use_airmass_term:
-        baseline = solve_transit_qc_flux_baseline(np.ones_like(data, dtype=float), data, dataerr)
+        model, baseline = baseline_model(np.ones_like(data, dtype=float))
         if not np.isfinite(baseline):
             result['note'] = 'Flat/null model comparison unavailable: could not solve the baseline flux level.'
             return result
-        model = np.full(data.shape, baseline, dtype=float)
         chi2, point_count = compute_transit_qc_model_chi2(data, model, dataerr)
         result.update({
             'available': np.isfinite(chi2),
@@ -2825,10 +2836,7 @@ def fit_profiled_flat_null_model(data, dataerr, airmass, initial_a2=0.0, a2_boun
 
     def build_model(a2_value):
         systematics = transit_qc_airmass_trend(a2_value, airmass, reference=reference)
-        baseline = solve_transit_qc_flux_baseline(systematics, data, dataerr)
-        if not np.isfinite(baseline):
-            return np.full(data.shape, np.nan, dtype=float), np.nan
-        return baseline * systematics, baseline
+        return baseline_model(systematics)
 
     def residual_vector(params):
         model, baseline = build_model(params[0])
@@ -3048,6 +3056,7 @@ def evaluate_transit_detection_qc(fit):
         initial_a2=initial_a2,
         a2_bounds=a2_bounds,
         allow_airmass_term=allow_airmass_term,
+        groups=getattr(fit, 'pier_side_groups', None),
     )
     transit_chi2, point_count = compute_transit_qc_model_chi2(data, transit_model, dataerr)
     transit_parameter_count = infer_transit_qc_parameter_count(fit, flat_model.get('used_airmass_term', False))
@@ -4078,7 +4087,7 @@ def prepare_comparison_candidate_full_reduction_series(times, target_flux, comp_
                                                        target_flux_error=None, comp_flux_error=None,
                                                        exposure_times_seconds=None,
                                                        gain_e_per_adu=None,
-                                                       expected_transit_depth=None):
+                                                       expected_transit_depth=None, flip_midpoints=()):
     result = {
         'applied': False,
         'failure_reason': "the raw comparison-candidate photometry did not yield a usable light curve.",
@@ -4117,6 +4126,7 @@ def prepare_comparison_candidate_full_reduction_series(times, target_flux, comp_
         exposure_times_seconds=exposure_times_seconds,
         gain_e_per_adu=gain_e_per_adu,
         expected_transit_depth=expected_transit_depth,
+        flip_midpoints=flip_midpoints,
     )
     result['filter_diagnostics'] = prepared.get('filter_diagnostics', [])
     result['approximate_baseline_level'] = prepared.get('approximate_baseline_level', np.nan)
@@ -5284,7 +5294,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
                                                  run_final_fit_phase_residual_clip=FINAL_FIT_PHASE_RESIDUAL_CLIP_DEFAULT,
                                                  run_final_residual_rejection=FINAL_RESIDUAL_REJECTION_DEFAULT,
                                                  precomputed_candidate_series=None,
-                                                 inference_method='ultranest'):
+                                                 inference_method='ultranest', flip_midpoints=()):
     result = {
         'applied': False,
         'fit': None,
@@ -5318,6 +5328,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
             exposure_times_seconds=exposure_times_seconds,
             gain_e_per_adu=gain_e_per_adu,
             expected_transit_depth=expected_transit_depth_from_planet_dict(p_dict),
+            flip_midpoints=flip_midpoints,
         )
     else:
         prepared = precomputed_candidate_series
@@ -5347,6 +5358,10 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
     source_indices = np.asarray(prepared['source_indices'], dtype=int)
 
     prior = build_comparison_candidate_transit_prior(p_dict, ld)
+    if flip_midpoints:
+        prior['_pier_flip_midpoints'] = flip_midpoints
+        # The joint fit profiles a baseline for each pier side.
+        detrend_on_outoftransit_baseline = False
 
     expected_duration = estimate_transit_duration_from_prior_geometry(prior)
     tmid_search_summary = estimate_ephemeris_tmid_and_bounds(
@@ -5363,7 +5378,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
     lower, upper = tmid_search_summary['bounds']
 
     eebls_search_summary = None
-    if use_eebls_to_initialize_tmid_and_bounds:
+    if use_eebls_to_initialize_tmid_and_bounds and not flip_midpoints:
         eebls_search_summary = estimate_tmid_and_bounds_with_eebls(
             good_times,
             good_flux,
@@ -5558,7 +5573,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
     fit_airmass = full_good_airmass
     fit_jd_times = full_good_jd_times
     fit_exposure_times = full_good_exposure_times
-    if run_fast_ultranest_before_final_run:
+    if run_fast_ultranest_before_final_run and not flip_midpoints:
         fast_binning = build_fast_ultranest_lightcurve_series(
             full_good_times,
             full_good_flux,
@@ -5596,14 +5611,12 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
             use_impactparameter_rather_than_inclination_to_fit,
         )
         if candidate_uncertainty_inflation.get('applied'):
-            factor = float(candidate_uncertainty_inflation['factor'])
             fit_unc = inflated_unc
             if not fast_binning.get('applied'):
                 # The unbinned series is also the one the residual-rejection refits and the outputs reuse, so it has
                 # to carry the same factor. A binned candidate is inflated again on full resolution by the selected
                 # refit, which computes its own factor.
-                good_unc = np.asarray(good_unc, dtype=float) * factor
-                full_good_unc = np.asarray(full_good_unc, dtype=float) * factor
+                good_unc = full_good_unc = inflated_unc
         log_info(
             f"Comparison-candidate uncertainty inflation"
             f"{' (binned fast-fit series)' if fast_binning.get('applied') else ''}: "
@@ -5640,7 +5653,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
         eebls_search_summary=eebls_search_summary,
         extend_sparse_posterior_live_points=False,
         keep_ultranest_sampler_for_deferred_extension=not bool(fast_binning.get('applied')),
-        fix_baseline_terms_for_final=not bool(fast_binning.get('applied')),
+        fix_baseline_terms_for_final=not flip_midpoints and not bool(fast_binning.get('applied')),
         pre_ultranest_coverage_assessment=pre_ultranest_coverage_assessment,
         search_restriction_prior=search_restriction_prior,
     )
@@ -11165,6 +11178,28 @@ def inflate_uncertainties_to_unit_reduced_chi2(
     if residuals.shape != flux_errors.shape or dof <= 0:
         summary['note'] = 'Skipped uncertainty inflation; too few usable points for the LM fit.'
         return flux_errors, summary
+    groups = getattr(lm_fit, 'pier_side_groups', None)
+    if groups is not None:
+        # Divide the shared degrees of freedom across the two sides in
+        # proportion to their sample counts, plus one baseline per side.
+        factors = np.ones(flux_errors.shape)
+        sides = []
+        shared_count = len(lm_fit.bounds)
+        for group in np.unique(groups):
+            selected = groups == group
+            samples = usable & selected
+            count = int(np.count_nonzero(samples))
+            group_dof = count - 1 - shared_count * count / np.count_nonzero(usable)
+            factor = 1.0
+            if group_dof > 0:
+                reduced_chi2 = np.sum((residuals[samples] / flux_errors[samples]) ** 2) / group_dof
+                factor = max(1.0, float(np.sqrt(reduced_chi2)))
+            factors[selected] = factor
+            sides.append(factor)
+        summary.update(applied=any(factor > 1 for factor in sides),
+                       pier_side_factors=sides,
+                       note=f"Pier-side uncertainty multipliers: {', '.join(f'{factor:.3f}' for factor in sides)}.")
+        return flux_errors * factors, summary
     reduced_chi2 = float(np.sum((residuals[usable] / flux_errors[usable]) ** 2) / dof)
     summary['reduced_chi2'] = reduced_chi2
     if not np.isfinite(reduced_chi2) or reduced_chi2 <= 1.0:
@@ -15403,6 +15438,7 @@ def apply_lightcurve_mask(lightcurve, mask, sort_index=None):
         'detrendederr',
         'dataerr',
         'airmass_model',
+        'pier_side_groups',
         'wf',
         'stellar_variability_source_indices',
         'stellar_variability_target_flux',
@@ -15821,9 +15857,13 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
     diagnostic['bjd_tdb'] = bjd_tdb if np.isfinite(bjd_tdb) else None
     diagnostic['jd_utc'] = jd_utc if np.isfinite(jd_utc) else None
     if chosen:
-        diagnostic['conversion'] = ('barycentric_clock_only' if chosen['frame'] == 'BJD'
-                                    else 'observatory_to_barycentre_and_clock')
+        if chosen['frame'] != 'BJD':
+            diagnostic['conversion'] = 'observatory_to_barycentre_and_clock'
+        else:
+            diagnostic['conversion'] = 'none' if chosen['scale'] == 'TDB' else 'barycentric_clock_only'
         diagnostic['total_conversion_seconds'] = (bjd_tdb-chosen['jd_in_source_scale'])*86400
+        if chosen['frame'] == 'BJD':
+            return bjd_tdb, jd_utc, diagnostic
         rows = selection['candidates']
         date = next((row for row in rows if row['source'] == 'DATE-OBS/DATE-END'), None)
         mjd = next((row for row in rows if row['source'] == 'MJD-OBS/DATE-END'), None)
@@ -15832,10 +15872,7 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
         if mjd is None:
             mjd = next((row for row in rows if row['source'].startswith(('MJD-OBS+EXPTIME', 'MJD-OBS-EXPTIME'))), None)
         if date and mjd:
-            if date['frame'] == 'BJD' and mjd['frame'] == 'BJD':
-                converted = [date['_instant'].tdb.jd, mjd['_instant'].tdb.jd]
-            else:
-                converted = convert_jd_to_bjd([date['jd_utc'], mjd['jd_utc']], p_dict, info_dict)
+            converted = convert_jd_to_bjd([date['jd_utc'], mjd['jd_utc']], p_dict, info_dict)
             diagnostic['mjd_date_comparison'] = {
                 'date_obs_source':date['source'], 'mjd_obs_source':mjd['source'],
                 'date_obs_bjd_tdb':float(converted[0]), 'mjd_obs_bjd_tdb':float(converted[1]),
@@ -27124,6 +27161,7 @@ def prepare_lightcurve_fit_input_series(
     exposure_times_seconds=None,
     gain_e_per_adu=None,
     expected_transit_depth=None,
+    flip_midpoints=(),
 ):
     times = np.asarray(times, dtype=float)
     target_flux = np.asarray(target_flux, dtype=float)
@@ -27266,18 +27304,19 @@ def prepare_lightcurve_fit_input_series(
     prefit_raw_ratio_keep_mask = np.asarray(initial_sigma_keep_mask, dtype=bool).copy()
     sigma_kept_indices = np.flatnonzero(initial_sigma_keep_mask)
     if sigma_kept_indices.size:
-        raw_ratio_outlier_mask = prefit_raw_ratio_outlier_mask(
-            flux_ratio_sorted[sigma_kept_indices],
-            times=times_sorted[sigma_kept_indices],
-            expected_transit_depth=expected_transit_depth,
-            use_global=has_reference_flux,
-        )
-        raw_ratio_keep_on_sigma_kept = ~np.asarray(raw_ratio_outlier_mask, dtype=bool)
-        prefit_raw_ratio_keep_mask[sigma_kept_indices] = raw_ratio_keep_on_sigma_kept
+        groups = pier_side_group(times_sorted, flip_midpoints)
+        for group in np.unique(groups[sigma_kept_indices]):
+            indices = sigma_kept_indices[groups[sigma_kept_indices] == group]
+            prefit_raw_ratio_keep_mask[indices] = ~np.asarray(prefit_raw_ratio_outlier_mask(
+                flux_ratio_sorted[indices],
+                times=times_sorted[indices],
+                expected_transit_depth=expected_transit_depth,
+                use_global=has_reference_flux,
+            ), dtype=bool)
         filter_diagnostics.append(build_time_rejection_diagnostic(
             "Pre-fit raw-ratio outlier clip",
             times_sorted[sigma_kept_indices],
-            raw_ratio_keep_on_sigma_kept,
+            prefit_raw_ratio_keep_mask[sigma_kept_indices],
             note=(
                 "Dropped local log target/reference-ratio outliers before fitting "
                 "baseline or airmass terms."
@@ -28938,6 +28977,8 @@ def log_comparison_candidate_evaluation_result(attempt):
 
 
 def comparison_selection_metric_label(selection_metric):
+    if selection_metric == 'pier_side_scatter':
+        return "Pier-side point-to-point scatter"
     if selection_metric == 'first_qc_pass':
         return "First QC PASS"
     if selection_metric == 'promising_partial':
@@ -31722,13 +31763,13 @@ def select_comparison_calibrated_photometry(psf_data, aper_data, apers, annuli, 
                                            use_aperture_photometry=True,
                                            psf_flux_data=None,
                                            comp_overexposed_masks=None,
-                                           use_exactly_the_comps_provided=False):
+                                           use_exactly_the_comps_provided=False, include_all=False):
     candidate_summaries = []
     comp_star_count = len(comp_stars)
     psf_flux_data = psf_flux_data_source(psf_data, psf_flux_data)
 
     if comp_star_count == 0:
-        return None
+        return [] if include_all else None
 
     frame_count = len(airmass)
     overexposure_masks = {}
@@ -31818,47 +31859,225 @@ def select_comparison_calibrated_photometry(psf_data, aper_data, apers, annuli, 
     ]
     if finite_candidates:
         finite_candidates.sort(key=comparison_field_sort_key)
-        best_candidate = finite_candidates[0]
+        candidates = finite_candidates
     elif use_exactly_the_comps_provided and candidate_summaries:
         # Stability is diagnostic-only in exact mode.  Keep a photometry
         # method available even when the supplied stars have no finite field
         # score; the later light-curve construction will either measure every
         # requested star or fail explicitly without substitution.
-        best_candidate = candidate_summaries[0]
-        if best_candidate.get('best_comp_index') is None:
-            best_candidate['best_comp_index'] = 0
-            best_candidate['best_comp_score'] = np.inf
+        candidates = candidate_summaries if include_all else candidate_summaries[:1]
+        for candidate in candidates:
+            if candidate.get('best_comp_index') is None:
+                candidate['best_comp_index'] = 0
+                candidate['best_comp_score'] = np.inf
     else:
+        return [] if include_all else None
+
+    def add_selection_details(best_candidate):
+        best_comp_index = best_candidate['best_comp_index']
+        method_label = comparison_method_label(best_candidate)
+        comp_summaries = []
+        best_quality_masks = psf_quality_masks if best_candidate.get('method') == 'psf' else centroid_psf_quality_masks
+        for summary in best_candidate['comp_summaries']:
+            comp_summary = dict(summary)
+            comp_summary['position'] = comp_stars[comp_summary['comp_index']]
+            comp_summary['selected'] = comp_summary['comp_index'] == best_comp_index
+            quality_mask = best_quality_masks.get(comp_summary['key'])
+            if quality_mask is not None:
+                comp_summary['psf_quality_keep_mask'] = quality_mask
+                comp_summary['psf_quality_rejected_count'] = int(np.count_nonzero(~quality_mask))
+            else:
+                comp_summary['psf_quality_rejected_count'] = 0
+            overexposure_mask = overexposure_masks.get(comp_summary['key'])
+            comp_summary['overexposure_rejected_count'] = (
+                int(np.count_nonzero(overexposure_mask))
+                if overexposure_mask is not None else 0
+            )
+            comp_summary['selection_reason'] = comparison_calibration_selection_reason(
+                comp_summary,
+                best_candidate['best_comp_score'],
+            )
+            comp_summaries.append(comp_summary)
+
+        best_candidate['comp_summaries'] = comp_summaries
+        best_candidate['method_label'] = method_label
+        return best_candidate
+
+    if include_all:
+        return [add_selection_details(candidate) for candidate in candidates]
+    return add_selection_details(candidates[0])
+
+
+def select_pier_side_measurements(times, airmass, psf_data, aper_data, apers, annuli, comp_stars, sigma,
+                                 *, use_psf, use_aperture, psf_flux_data, psf_noise_data,
+                                 overexposed, exact, use_ensemble, ensemble_keys, allow_partial,
+                                 skip_low_coverage, gain):
+    """Find the best aperture or PSF measurements for each reference on one side."""
+    candidates = {}
+    calibrations = select_comparison_calibrated_photometry(
+        psf_data, aper_data, apers, annuli, airmass, comp_stars, sigma,
+        use_psf_photometry=use_psf, use_aperture_photometry=use_aperture,
+        psf_flux_data=psf_flux_data, comp_overexposed_masks=overexposed,
+        use_exactly_the_comps_provided=exact,
+        skip_low_comparison_coverage_rejection=skip_low_coverage or exact,
+        include_all=True,
+    )
+    for calibration in calibrations:
+        method = calibration['method']
+        ranked = ranked_comparison_calibration_summaries(calibration, include_unvetted=exact)
+        if not ranked:
+            continue
+        image_keep = calibration.get('field_image_keep_mask', np.ones(times.size, dtype=bool))
+        if method == 'psf':
+            target = psf_flux_series_from_rows(psf_flux_data['target'])
+            target_error = psf_noise_data.get('target')
+        else:
+            a, an = calibration['a'], calibration['an']
+            target = aper_data['target'][:, a, an]
+            target_error = aper_data['target_unc'][:, a, an]
+
+        comp_flux = {}
+        comp_error = {}
+        for summary in ranked:
+            key = summary['key']
+            keep = image_keep & summary['psf_quality_keep_mask']
+            keep &= summary.get('ensemble_frame_keep_mask', True)
+            if method == 'psf':
+                comp_flux[key] = psf_flux_series_from_rows(psf_flux_data[key], keep)
+                if key in psf_noise_data:
+                    comp_error[key] = mask_series_with_quality(psf_noise_data[key], keep)
+            else:
+                comp_flux[key] = mask_series_with_quality(aper_data[key][:, a, an], keep)
+                comp_error[key] = mask_series_with_quality(aper_data[f'{key}_unc'][:, a, an], keep)
+
+        references = []
+        if not (use_ensemble and exact):
+            references = [(comp_flux[key], comp_error.get(key), (key,)) for key in comp_flux]
+        if use_ensemble:
+            ensemble = build_relative_comparison_ensemble_series(
+                target, target_error, comp_flux, comp_error, ensemble_keys,
+                gain_e_per_adu=gain, allow_partial_comparison_ensemble=allow_partial,
+            )
+            if ensemble.get('applied'):
+                keys = tuple(ensemble['member_keys'])
+                reference = mask_series_with_quality(ensemble['reference_flux'], ensemble['valid_mask'])
+                error = mask_series_with_quality(ensemble['reference_flux_error'], ensemble['valid_mask'])
+                references.append((reference, error, keys))
+
+        for reference, reference_error, keys in references:
+            valid_count = np.count_nonzero(valid_comparison_frame_mask(target) &
+                                             valid_comparison_frame_mask(reference))
+            if not valid_count:
+                continue
+            scatter = photometry_scatter(times, target, reference)
+            score = (scatter, -valid_count)
+            if keys not in candidates or score < candidates[keys]['score']:
+                candidates[keys] = dict(
+                    target=target, reference=reference, target_error=target_error, reference_error=reference_error,
+                    calibration=calibration, scatter=scatter, valid_count=int(valid_count), score=score,
+                )
+    return candidates
+
+
+def select_pier_flip_photometry(times, airmass, flips, psf_data, aper_data, apers, annuli,
+                               comp_stars, sigma, *, psf_flux_data, psf_noise_data,
+                               overexposed, use_ensemble, ensemble_keys=(), **selection_options):
+    """Choose a shared reference with independent photometry settings on each side."""
+    groups = pier_side_group(times, pier_flip_midpoints(flips))
+    by_side = []
+    for group in (0, 1):
+        take = groups == group
+        if not np.any(take):
+            return None
+        by_side.append(select_pier_side_measurements(
+            times[take], airmass[take], {key: value[take] for key, value in psf_data.items()},
+            None if aper_data is None else {key: value[take] for key, value in aper_data.items()},
+            apers, annuli, comp_stars, sigma,
+            psf_flux_data={key: value[take] for key, value in psf_flux_data.items()},
+            psf_noise_data={key: value[take] for key, value in psf_noise_data.items()},
+            overexposed={key: value[take] for key, value in overexposed.items()},
+            use_ensemble=use_ensemble, ensemble_keys=ensemble_keys,
+            **selection_options,
+        ))
+    shared_references = sorted(by_side[0].keys() & by_side[1].keys())
+    if not shared_references:
         return None
 
-    best_comp_index = best_candidate['best_comp_index']
-    method_label = comparison_method_label(best_candidate)
-    comp_summaries = []
-    best_quality_masks = psf_quality_masks if best_candidate.get('method') == 'psf' else centroid_psf_quality_masks
-    for summary in best_candidate['comp_summaries']:
-        comp_summary = dict(summary)
-        comp_summary['position'] = comp_stars[comp_summary['comp_index']]
-        comp_summary['selected'] = comp_summary['comp_index'] == best_comp_index
-        quality_mask = best_quality_masks.get(comp_summary['key'])
-        if quality_mask is not None:
-            comp_summary['psf_quality_keep_mask'] = quality_mask
-            comp_summary['psf_quality_rejected_count'] = int(np.count_nonzero(~quality_mask))
-        else:
-            comp_summary['psf_quality_rejected_count'] = 0
-        overexposure_mask = overexposure_masks.get(comp_summary['key'])
-        comp_summary['overexposure_rejected_count'] = (
-            int(np.count_nonzero(overexposure_mask))
-            if overexposure_mask is not None else 0
-        )
-        comp_summary['selection_reason'] = comparison_calibration_selection_reason(
-            comp_summary,
-            best_candidate['best_comp_score'],
-        )
-        comp_summaries.append(comp_summary)
+    def shared_score(keys):
+        choices = [side[keys] for side in by_side]
+        total_count = sum(choice['valid_count'] for choice in choices)
+        variance = sum(choice['valid_count'] * choice['scatter'] ** 2 for choice in choices) / total_count
+        return (-len(keys) if use_ensemble else 0, variance, -total_count)
 
-    best_candidate['comp_summaries'] = comp_summaries
-    best_candidate['method_label'] = method_label
-    return best_candidate
+    reference_keys = min(shared_references, key=shared_score)
+    measurements = {
+        key: np.full(times.shape, np.nan)
+        for key in ('target', 'reference', 'target_error', 'reference_error')
+    }
+    sides = []
+    for group, side in enumerate((flips[0]['from_pier_side'], flips[0]['to_pier_side'])):
+        take = groups == group
+        selection = by_side[group][reference_keys]
+        for key in measurements:
+            if selection[key] is not None:
+                measurements[key][take] = selection[key]
+        calibration = selection['calibration']
+        sides.append({
+            'pier_side': side,
+            'method': calibration['method'],
+            'aperture_pixels': calibration['aper'],
+            'annulus_pixels': calibration['annulus'],
+            'comparison_keys': list(reference_keys),
+            'point_to_point_scatter': selection['scatter'] if np.isfinite(selection['scatter']) else None,
+            'measurement_count': selection['valid_count'],
+        })
+    return measurements, sides
+
+
+def fit_pier_side_lightcurve(times, jd_times, airmass, ld, p_dict, measurements, sides, flips,
+                             *, restrict_baseline_to_an_hour, **fit_options):
+    keep, restriction = build_baseline_restriction_mask(
+        times, p_dict, enabled=restrict_baseline_to_an_hour,
+    )
+    if restriction.get('applied'):
+        log_info(restriction['note'])
+    result = finalize_comparison_candidate_full_reduction(
+        times, np.where(keep, measurements['target'], np.nan), measurements['reference'], airmass, ld, p_dict,
+        jd_times=jd_times, target_flux_error=measurements['target_error'],
+        comp_flux_error=measurements['reference_error'], flip_midpoints=pier_flip_midpoints(flips),
+        **fit_options,
+    )
+    if not result['applied']:
+        return result, None
+
+    fit = result['fit']
+    fit.pier_flips = flips
+    fit.pier_side_photometry = sides
+    groups = pier_side_group(fit.time, pier_flip_midpoints(flips))
+    for group, side in enumerate(sides):
+        points = groups == group
+        side['fit_point_count'] = int(np.count_nonzero(points))
+        if np.any(points):
+            residuals = (np.asarray(fit.detrended) - np.asarray(fit.transit))[points]
+            side['fit_residual_scatter'] = float(np.std(residuals))
+        baselines = getattr(fit, 'pier_side_flux_baselines', ())
+        if baselines:
+            side['fit_flux_baseline'] = baselines[group]
+    comp_keys = sides[0]['comparison_keys']
+    attempt = {
+        **result,
+        'label': f'Comp {comp_keys[0][4:]}' if len(comp_keys) == 1 else 'Comparison ensemble',
+        'comp_index': int(comp_keys[0][4:]) - 1 if len(comp_keys) == 1 else None,
+        'ckey': comp_keys[0] if len(comp_keys) == 1 else None,
+        'ensemble_member_keys': comp_keys if len(comp_keys) > 1 else [],
+        'tflux_fit': result['good_target_flux'],
+        'cflux_fit': result['good_comp_flux'],
+        'tflux_fit_error': result['good_target_flux_error'],
+        'cflux_fit_error': result['good_comp_flux_error'],
+        'full_reduction_applied': True,
+        'selection_reason': 'Used a shared comparison reference with photometry tuned on each pier side.',
+    }
+    return result, attempt
 
 
 def ranked_comparison_calibration_summaries(comparison_calibration, include_unvetted=False):
@@ -37149,12 +37368,17 @@ def _main_impl():
                 userpDict['dec'] = pDict['dec']
             # time sort images
             times, jd_times, header_exptimes, timestamp_selections = [], [], [], []
-            log_info(f"Reading FITS timestamps and converting to BJD_TDB for {len(inputfiles)} frame(s).")
+            pier_side_exposures = []
+            log_info(f"Reading FITS timestamps for {len(inputfiles)} frame(s).")
             for file_index, file in enumerate(inputfiles):
                 plateStatus.setCurrentFilename(file)
                 header = read_reduction_image_header(file)
                 obsTime, raw_jd_time, time_diagnostic = image_timestamp_solution(header, pDict, exotic_infoDict)
                 time_diagnostic['filename'] = str(file)
+                side = normalize_pier_side(header.get('PIERSIDE'))
+                if side is not None:
+                    time_diagnostic['pier_side'] = side
+                    pier_side_exposures.append((obsTime, side))
                 timestamp_selections.append(time_diagnostic)
                 times.append(obsTime)
                 plateStatus.setObsTime(obsTime)
@@ -37162,8 +37386,15 @@ def _main_impl():
                 header_exptimes.append(get_exp_time(header))
                 completed = file_index + 1
                 if completed == len(inputfiles) or completed % 25 == 0:
-                    log_info(f"Timestamp conversion progress: {completed}/{len(inputfiles)}")
+                    log_info(f"Timestamp progress: {completed}/{len(inputfiles)}")
 
+            pier_flips = find_pier_flips(pier_side_exposures)
+            flip_midpoints = pier_flip_midpoints(pier_flips)
+            for flip in pier_flips:
+                log_info(
+                    f"Pier flip: {flip['from_pier_side']} to {flip['to_pier_side']} side, "
+                    f"BJD_TDB {flip['before_bjd_tdb']:.8f} to {flip['after_bjd_tdb']:.8f}."
+                )
             timestamp_report_path = Path(exotic_infoDict['save']) / 'TimestampSelection.json'
             timestamp_report_path.write_text(json.dumps(timestamp_selections, indent=2), encoding='utf-8')
             selected_sources = {}
@@ -37177,7 +37408,7 @@ def _main_impl():
                                                 for row in timestamp_selections),
                 'precision_basis': 'Stored decimal resolution; physical clock/shutter accuracy is not calibrated.',
             }
-            log_info(f"Timestamp selection by stored precision: {selected_sources}. Details: {timestamp_report_path}")
+            log_info(f"Timestamp sources: {selected_sources}.")
 
             extension = 0
             plateStatus.setCurrentFilename(inputfiles[0])
@@ -38648,34 +38879,46 @@ def _main_impl():
                     use_exactly_the_comps_provided=use_exactly_the_comps_provided,
                 )
                 if tuning_selection is not None:
-                    selected_aperture_index = int(tuning_selection['a'])
-                    selected_annulus_index = int(tuning_selection['an'])
-                    selected_aperture_sigma = float(refined_apertures_sigma[selected_aperture_index])
-                    selected_annulus_sigma = float(refined_annuli_sigma[selected_annulus_index])
-                    if use_adaptive_apertures:
-                        aperture_values = np.asarray([selected_aperture_sigma], dtype=float)
-                        annulus_values = np.asarray([selected_annulus_sigma], dtype=float)
-                    else:
-                        aperture_values = np.asarray([selected_aperture_sigma * sigma], dtype=float)
-                        annulus_values = np.asarray([selected_annulus_sigma * sigma], dtype=float)
-                    apers = np.asarray([selected_aperture_sigma * sigma], dtype=float)
-                    annuli = np.asarray([selected_annulus_sigma * sigma], dtype=float)
+                    selected_cells = [tuning_selection]
+                    if flip_midpoints and not stellar_variability_only:
+                        sample_groups = pier_side_group(times[coarse_tune_frame_indices], flip_midpoints)
+                        if np.unique(sample_groups).size == 2:
+                            selected_cells = []
+                            for group in (0, 1):
+                                sample = sample_groups == group
+                                side_selection = select_comparison_calibrated_photometry(
+                                    {key: value[sample] for key, value in tuning_psf_data.items()},
+                                    {key: value[sample] for key, value in refined_tuning_data.items()},
+                                    refined_apertures_sigma * sigma, refined_annuli_sigma * sigma,
+                                    tuning_airmass[sample], aperture_estimation_stars, sigma,
+                                    skip_low_comparison_coverage_rejection=skip_low_comp_coverage_rejection,
+                                    use_psf_photometry=False,
+                                    comp_overexposed_masks={
+                                        key: value[sample] for key, value in tuning_overexposed_masks.items()
+                                    },
+                                    use_exactly_the_comps_provided=use_exactly_the_comps_provided,
+                                )
+                                selected_cells.append(side_selection or tuning_selection)
+                    aperture_scales = np.unique([refined_apertures_sigma[cell['a']] for cell in selected_cells])
+                    annulus_scales = np.unique([refined_annuli_sigma[cell['an']] for cell in selected_cells])
+                    apers = aperture_scales * sigma
+                    annuli = annulus_scales * sigma
+                    aperture_values = aperture_scales if use_adaptive_apertures else apers
+                    annulus_values = annulus_scales if use_adaptive_apertures else annuli
                     aper_data = initialize_aperture_data_store(
                         len(inputfiles),
-                        1,
-                        1,
+                        len(apers),
+                        len(annuli),
                         comp_star_count,
                     )
                     aperture_grid_tuned = True
                     aperture_preselected_from_sample = True
                     aperture_tuning_sample_score = float(tuning_selection['field_score'])
-                    best_aper_fwhm = selected_aperture_sigma / GAUSSIAN_SIGMA_TO_FWHM
                     log_info(
-                        "Distributed aperture tuning selected "
-                        f"aper={selected_aperture_sigma:.2f} sigma/{best_aper_fwhm:.2f} FWHM, "
-                        f"annulus={selected_annulus_sigma:.2f} sigma, "
+                        f"Distributed aperture tuning selected {len(apers)} aperture radius/radii and "
+                        f"{len(annuli)} annulus width(s), "
                         f"sample_field_score={aperture_tuning_sample_score * 100.0:.4f}%. "
-                        "The selected 1x1 aperture will now be measured for every tracked star on every frame."
+                        "The selected aperture grid will be measured in the existing photometry pass."
                     )
                 elif quick_look_mode:
                     log_info(
@@ -39554,7 +39797,12 @@ def _main_impl():
             # filter bad images
             badmask = np.isnan(psf_data["target"][:, 0]) | (psf_data["target"][:, 0] == 0)
             if aper_data is not None:
-                badmask = badmask | (aper_data["target"][:, 0, 0] == 0) | np.isnan(aper_data["target"][:, 0, 0])
+                if flip_midpoints and not stellar_variability_only:
+                    target_apertures = aper_data["target"]
+                    if not use_psf_photometry:
+                        badmask |= ~np.any(np.isfinite(target_apertures) & (target_apertures != 0), axis=(1, 2))
+                else:
+                    badmask = badmask | (aper_data["target"][:, 0, 0] == 0) | np.isnan(aper_data["target"][:, 0, 0])
             if reject_overexposed_stars and target_overexposed_frame_mask.shape == badmask.shape:
                 target_overexposure_diagnostic = build_time_rejection_diagnostic(
                     "Target overexposure filter",
@@ -39936,48 +40184,106 @@ def _main_impl():
                         allow_partial_comparison_ensemble=allow_partial_comparison_ensemble,
                     )
                 else:
-                    comparison_fit_search = fit_ranked_comparison_calibration_candidates(
-                        times,
-                        jd_times,
-                        airmass,
-                        ld,
-                        pDict,
-                        comparison_calibration,
-                        psf_data,
-                        aper_data,
-                        tFlux,
-                        psf_flux_data=psf_flux_source,
-                        psf_noise_data=psf_noise_data if use_psf_photometry else None,
-                        plot_time_range=full_plot_time_range,
-                        disable_vertical_flux_normalization=disable_vertical_flux_normalization,
-                        detrend_on_outoftransit_baseline=detrend_on_outoftransit_baseline,
-                        use_impactparameter_rather_than_inclination_to_fit=
-                        use_impactparameter_rather_than_inclination_to_fit,
-                        use_eebls_to_initialize_tmid_and_bounds=use_eebls_tmid_initializer,
-                        pick_comparison_by_eebls_snr=pick_comparison_by_eebls_snr,
-                        exit_at_first_qc_pass_solution=exit_at_first_qc_pass_solution,
-                        final_fit_baseline_duration_multiplier=final_fit_baseline_duration_multiplier,
-                        restrict_baseline_to_an_hour=restrict_baseline_to_an_hour,
-                        use_adaptive_apertures=use_adaptive_apertures,
-                        adaptive_aperture_values=aperture_values,
-                        adaptive_annulus_values=annulus_values,
-                        fallback_sigma=sigma_display,
-                        run_fast_ultranest_before_final_run=run_fast_ultranest_before_final_run,
-                        run_final_fit_phase_residual_clip=run_final_fit_phase_residual_clip,
-                        run_final_residual_rejection=run_final_residual_rejection,
-                        save_dir=None if quick_look_mode else exotic_infoDict['save'],
-                        planet_name=pDict['pName'],
-                        observation_date=exotic_infoDict['date'],
-                        use_ensemble_photometry_rather_than_single_comp=
-                        use_ensemble_photometry_rather_than_single_comp,
-                        maximum_number_of_ensemble_comparisons_for_transit=
-                        maximum_number_of_ensemble_comparisons_for_transit,
-                        exposure_times_seconds=exposure_times_seconds,
-                        gain_e_per_adu=fallback_gain_e_per_adu,
-                        use_exactly_the_comps_provided=use_exactly_the_comps_provided,
-                        inference_method='lm' if quick_look_mode else 'ultranest',
-                        allow_partial_comparison_ensemble=allow_partial_comparison_ensemble,
-                    )
+                    pier_side_selection = None
+                    if pier_flips:
+                        pier_side_selection = select_pier_flip_photometry(
+                            times, airmass, pier_flips, psf_data, aper_data, apers, annuli,
+                            science_comp_stars, sigma_display, psf_flux_data=psf_flux_source,
+                            psf_noise_data=psf_noise_data, overexposed=comp_overexposed_masks,
+                            use_psf=use_psf_photometry, use_aperture=use_aperture_photometry,
+                            exact=use_exactly_the_comps_provided,
+                            use_ensemble=use_ensemble_photometry_rather_than_single_comp,
+                            ensemble_keys=(
+                                [f'comp{index + 1}' for index in range(len(science_comp_stars))]
+                                if use_exactly_the_comps_provided
+                                else limited_ensemble_comparison_keys(
+                                    ranked_comparison_calibration_summaries(comparison_calibration),
+                                    maximum_number_of_ensemble_comparisons_for_transit,
+                                )
+                            ),
+                            allow_partial=allow_partial_comparison_ensemble,
+                            skip_low_coverage=skip_low_comp_coverage_rejection, gain=fallback_gain_e_per_adu,
+                        )
+                        if pier_side_selection is None:
+                            log_info(
+                                "Pier-side photometry unavailable: both sides need usable measurements with a shared reference. "
+                                "Continuing with the conventional comparison selection.",
+                                warn=True,
+                            )
+                    if pier_side_selection is not None:
+                        measurements, sides = pier_side_selection
+                        for side in sides:
+                            scatter = side['point_to_point_scatter']
+                            scatter_text = 'unavailable' if scatter is None else f"{100 * scatter:.3f}%"
+                            log_info(
+                                f"Pier side {side['pier_side']}: {side['method']} photometry, "
+                                f"{', '.join(side['comparison_keys'])}, point-to-point scatter {scatter_text}."
+                            )
+                        log_info("Fitting one transit with independent pier-side flux baselines.")
+                        joint_result, joint_attempt = fit_pier_side_lightcurve(
+                            times, jd_times, airmass, ld, pDict, measurements, sides, pier_flips,
+                            exposure_times_seconds=exposure_times_seconds,
+                            gain_e_per_adu=fallback_gain_e_per_adu,
+                            disable_vertical_flux_normalization=disable_vertical_flux_normalization,
+                            use_impactparameter_rather_than_inclination_to_fit=
+                            use_impactparameter_rather_than_inclination_to_fit,
+                            plot_time_range=full_plot_time_range,
+                            baseline_duration_multiplier=final_fit_baseline_duration_multiplier,
+                            restrict_baseline_to_an_hour=restrict_baseline_to_an_hour,
+                            run_final_fit_phase_residual_clip=run_final_fit_phase_residual_clip,
+                            run_final_residual_rejection=run_final_residual_rejection,
+                            inference_method='lm' if quick_look_mode else 'ultranest',
+                        )
+                        if joint_attempt is None:
+                            log_info(f"Error: joint pier-side transit fit failed: {joint_result['failure_reason']}", error=True)
+                            return
+                        comparison_fit_search = {
+                            'ranked_summaries': [], 'attempts': [], 'selected_result': joint_attempt,
+                            'selection_metric': 'pier_side_scatter',
+                        }
+                    else:
+                        comparison_fit_search = fit_ranked_comparison_calibration_candidates(
+                            times,
+                            jd_times,
+                            airmass,
+                            ld,
+                            pDict,
+                            comparison_calibration,
+                            psf_data,
+                            aper_data,
+                            tFlux,
+                            psf_flux_data=psf_flux_source,
+                            psf_noise_data=psf_noise_data if use_psf_photometry else None,
+                            plot_time_range=full_plot_time_range,
+                            disable_vertical_flux_normalization=disable_vertical_flux_normalization,
+                            detrend_on_outoftransit_baseline=detrend_on_outoftransit_baseline,
+                            use_impactparameter_rather_than_inclination_to_fit=
+                            use_impactparameter_rather_than_inclination_to_fit,
+                            use_eebls_to_initialize_tmid_and_bounds=use_eebls_tmid_initializer,
+                            pick_comparison_by_eebls_snr=pick_comparison_by_eebls_snr,
+                            exit_at_first_qc_pass_solution=exit_at_first_qc_pass_solution,
+                            final_fit_baseline_duration_multiplier=final_fit_baseline_duration_multiplier,
+                            restrict_baseline_to_an_hour=restrict_baseline_to_an_hour,
+                            use_adaptive_apertures=use_adaptive_apertures,
+                            adaptive_aperture_values=aperture_values,
+                            adaptive_annulus_values=annulus_values,
+                            fallback_sigma=sigma_display,
+                            run_fast_ultranest_before_final_run=run_fast_ultranest_before_final_run,
+                            run_final_fit_phase_residual_clip=run_final_fit_phase_residual_clip,
+                            run_final_residual_rejection=run_final_residual_rejection,
+                            save_dir=None if quick_look_mode else exotic_infoDict['save'],
+                            planet_name=pDict['pName'],
+                            observation_date=exotic_infoDict['date'],
+                            use_ensemble_photometry_rather_than_single_comp=
+                            use_ensemble_photometry_rather_than_single_comp,
+                            maximum_number_of_ensemble_comparisons_for_transit=
+                            maximum_number_of_ensemble_comparisons_for_transit,
+                            exposure_times_seconds=exposure_times_seconds,
+                            gain_e_per_adu=fallback_gain_e_per_adu,
+                            use_exactly_the_comps_provided=use_exactly_the_comps_provided,
+                            inference_method='lm' if quick_look_mode else 'ultranest',
+                            allow_partial_comparison_ensemble=allow_partial_comparison_ensemble,
+                        )
                     if (not quick_look_mode
                             and use_ensemble_photometry_for_stellar_variability and vsp_comp_stars):
                         log_info(
@@ -40059,6 +40365,7 @@ def _main_impl():
                 if selected_attempt is not None:
                     selected_comp_index = selected_attempt['comp_index']
                     selected_ckey = selected_attempt['ckey']
+                    pier_side_fit = getattr(selected_attempt['fit'], 'pier_side_photometry', None)
                     selected_is_ensemble = selected_comp_index is None
                     selected_comp_coords = (
                         None
@@ -40074,6 +40381,14 @@ def _main_impl():
                     selected_min_annulus = comparison_calibration['annulus']
                     selected_a = None if comparison_calibration['method'] == 'psf' else comparison_calibration['a']
                     selected_an = None if comparison_calibration['method'] == 'psf' else comparison_calibration['an']
+                    if pier_side_fit:
+                        first_side = pier_side_fit[0]
+                        selected_min_aperture = first_side['aperture_pixels']
+                        selected_min_annulus = first_side['annulus_pixels']
+                        selected_a = selected_an = None
+                        finder_entries = selected_comparison_finder_entries(
+                            science_comp_stars, ensemble_member_keys=first_side['comparison_keys'],
+                        )
                     myfit = selected_attempt['fit']
                     tFlux1 = selected_attempt['tflux_fit']
                     cFlux1 = selected_attempt['cflux_fit']
@@ -40088,7 +40403,9 @@ def _main_impl():
                         dtype=int,
                     )
                     selected_attempt_label = selected_attempt.get('label', 'comparison candidate')
-                    if stellar_variability_only and selected_is_ensemble:
+                    if pier_side_fit:
+                        selection_basis = 'pier_side_scatter'
+                    elif stellar_variability_only and selected_is_ensemble:
                         selection_basis = (
                             'exact_stellar_variability_ensemble'
                             if use_exactly_the_comps_provided
@@ -40277,13 +40594,14 @@ def _main_impl():
                     # Reattach the final aligned flux arrays here so absolute
                     # stellar-variability magnitudes never have to be inferred
                     # from the normalized light curve.
-                    annotate_stellar_variability_raw_photometry(
-                        myfit,
-                        tFlux1,
-                        cFlux1,
-                        target_flux_error=tFlux1_error,
-                        comp_flux_error=cFlux1_error,
-                    )
+                    if not pier_side_fit:
+                        annotate_stellar_variability_raw_photometry(
+                            myfit,
+                            tFlux1,
+                            cFlux1,
+                            target_flux_error=tFlux1_error,
+                            comp_flux_error=cFlux1_error,
+                        )
                     myfit.differential_magnitude_reference_label = selected_attempt_label
 
                     if selected_comp_index is not None:
@@ -41541,6 +41859,8 @@ def _main_impl():
             except Exception:
                 pass
 
+        if fitsortext == 1:
+            myfit.pier_flips = pier_flips
         plot_final_lightcurve(
             myfit,
             data_highres,

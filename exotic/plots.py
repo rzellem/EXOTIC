@@ -11,6 +11,11 @@ import numpy as np
 from pathlib import Path
 
 try:
+    from .api.elca import get_plot_phase
+except ImportError:
+    from api.elca import get_plot_phase
+
+try:
     from posterior import fit_posterior_summary, format_posterior_interval
 except ImportError:
     from .posterior import fit_posterior_summary, format_posterior_interval
@@ -1572,9 +1577,33 @@ def _build_final_lightcurve_figure(
     residuals = np.asarray(getattr(fit, 'residuals', []), dtype=float).reshape(-1)
     data = _finite_plot_values(getattr(fit, 'data', []))
     if residuals.size and data.size and np.median(data) != 0:
-        ax_res.set_ylim(residual_plot_limits(residuals / np.median(data) * 100.0))
+        residual_percent = getattr(fit, 'residual_plot_percent', None)
+        ax_res.set_ylim(residual_plot_limits(
+            residual_percent() if callable(residual_percent) else residuals / np.median(data) * 100.0
+        ))
+    mark_pier_flips(ax_res, fit)
     _add_apparent_magnitude_axis(ax_lc, fit)
     return f
+
+
+def mark_pier_flips(axis, fit):
+    limits = axis.get_xlim()
+    for flip in getattr(fit, 'pier_flips', ()):
+        phase = get_plot_phase(
+            [flip['before_bjd_tdb'], flip['after_bjd_tdb']],
+            fit.parameters['per'], fit.parameters['tmid'], fit.time_upsample,
+        )
+        if phase[1] < limits[0] or phase[0] > limits[1]:
+            continue
+        center = float(np.clip(np.mean(phase), *limits))
+        axis.axvspan(*phase, ymin=0, ymax=0.08, color='#667788', alpha=0.25, lw=0)
+        axis.axvline(center, ymin=0, ymax=0.08, color='#667788', lw=0.9)
+        axis.annotate(
+            'Pier flip', (center, 0.08), xycoords=axis.get_xaxis_transform(),
+            xytext=(0, 2), textcoords='offset points', ha='center', va='bottom',
+            fontsize=7, color='#465665',
+        )
+    axis.set_xlim(limits)
 
 
 def plot_final_lightcurve(fit, high_res, targ_name, save, date, observed_filter=None):

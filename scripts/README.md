@@ -81,7 +81,7 @@ subprocess.check_call([sys.executable, "-m", "pip", "install",
                        *map(str, wheels)])
 ```
 
-This uses the bundled native libraries. The source/Git installation path still
+This uses the bundled native libraries. The Linux source/Git installation path
 builds locally. Keep generated distributions local unless publication is
 explicitly requested.
 
@@ -157,14 +157,27 @@ normal command argument; no application environment variables are introduced.
 The build helper regenerates `requirements.txt` and `index.json` from only
 the current build's repaired wheels, so previous build files are not advertised.
 
+## Rebuild the Windows hybrid4 DLL
+
+Maintainers rebuild the DLL on x64 Windows using MSVC and the Windows SDK.
+From the repository console with x64 Python active, run:
+
+```powershell
+python -m exotic.api.native_build --force
+```
+
+Keep `exotic/api/native/win_amd64/limbdarkfast.dll` and `build_info.json` with
+the native source changes. The build uses `/MT` to link the C++ runtime
+statically. `dumpbin /dependents exotic\api\native\win_amd64\limbdarkfast.dll`
+verifies its DLL dependencies. Windows users and wheel builds use this same
+binary. The two companion DLLs are separate Microsoft redistributable files.
+See the [Windows wheelhouse notes](../wheelhouse/README.md) for their versions.
+
 ## C++ hybrid4 benchmark
 
-Installation and first use build the native library automatically when needed.
-`python -m exotic.api.native_build` prepares it ahead of a run; add `--force`
-for an explicit rebuild. The compatibility script `build_hybrid4_cpp.py` uses
-the same builder. An installed C++ compiler is required for source builds;
-current builds are reused, including across concurrent bulk workers. Code,
-binaries and build metadata remain in this checkout.
+`python -m exotic.api.native_build` verifies the bundled Windows DLL or builds
+the library on Linux and macOS when needed. The compatibility script
+`build_hybrid4_cpp.py` performs the same operation.
 
 `benchmark_hybrid4_cpp.py` loads the shared input CSV, fixed atmosphere weights,
 bounds, duration prior and exposure settings from an existing comparison report.

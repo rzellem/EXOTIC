@@ -39,9 +39,23 @@ altered wheel contents; they do not replace this software-distribution identity.
 The new 3.14 digests above reuse pip's recorded wheel-build results; the
 unchanged accepted wheels are not repeatedly scanned.
 
-`run_exotic_windows.bat` adds this directory as a pip `--find-links` source and
-requires a binary UltraNest distribution, preventing a fallback source build.
-It uses the active environment's Python for both `python -m pip` and the GUI.
+The [Windows command-line installation guide](<../docs/regions/English/EXOTIC Installation Instructions for Windows 10.md#install-and-launch-exotic>)
+uses `--find-links wheelhouse` to make these packages available to pip and
+`--only-binary=ultranest,sep` to use wheels for UltraNest and SEP.
+
+## Windows hybrid4 and runtime DLLs
+
+The x64 hybrid4 DLL and build metadata ship in `exotic/api/native/win_amd64`.
+Its C++ runtime is statically linked. EXOTIC also registers that directory for
+Windows dependency loading. It includes unmodified Microsoft Visual C++ v14
+redistributable DLLs `msvcp140.dll` and `vcomp140.dll` (14.51.36247.0, x64) for
+native Python dependencies such as scikit-image and Numba. The Windows Python
+distribution supplies the base `vcruntime140` libraries. Keep companion DLLs
+current with the Microsoft redistributable and check their Authenticode
+signatures when replacing them. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+
+See the [maintainer instructions](../scripts/README.md#rebuild-the-windows-hybrid4-dll)
+to refresh EXOTIC's DLL after native source changes.
 
 ## Rebuild the Python 3.14 wheels
 

@@ -1,7 +1,7 @@
 - [Installation and Running](#installation-and-running)
 - [Requirements](#requirements)
 - [Sample Data and Outputs](#sample-data-and-outputs)
-- [How to Run EXOTIC with the Sample Data Locally on your Computer](#how-to-run-exotic-with-the-sample-data-locally-on-your-computer)
+- [Older GUI walkthrough for the sample data](#how-to-run-exotic-with-the-sample-data-locally-on-your-computer)
 - [If you run into any issues with EXOTIC](#if-you-run-into-any-issues-with-exotic)
 - [Initializaton File](#initializaton-file)
 
@@ -36,13 +36,14 @@ The [repository README](../README.md) covers Conda installation and
 optional MPI support. For cloud use without a local installation, follow its
 [Google Colab tutorials](../README.md#google-colab-cloud).
 
-The checkout launchers install or update the published EXOTIC package in the
-selected Python environment before opening the GUI. Run them from a terminal
-with that environment active so installation progress and errors stay visible:
+For the Magic branch, use the source download and dependency installation in
+the [repository README](../README.md#installation--setup). With your environment
+active, run from the extracted EXOTIC folder.
 
-- Windows: `run_exotic_windows.bat`
-- macOS: `./run_exotic_mac.command`
-- Linux: `./run_exotic_linux.sh`
+```text
+python -m exotic.exotic --help
+python -m exotic.exotic --reduce "path/to/inits.json"
+```
 
 - **We also recommend that you download our [sample transiting exoplanet dataset](https://github.com/rzellem/EXOTIC_sampledata)** to confirm that EXOTIC is running correctly on the Google Colab Cloud or your own computer.
 - How EXOTIC Works
@@ -86,14 +87,16 @@ The scatter in the residuals of the lightcurve fit is: 0.5414 %
 ```
 
 ## How to Run EXOTIC with the Sample Data Locally on your Computer
+
+This walkthrough covers the older GUI. For the Magic branch, use the
+[command-line instructions above](#installation-and-running).
+
 1. Download the [Sample Data](https://github.com/rzellem/EXOTIC_sampledata/releases/) and unzip the file.
 
-2. Activate the environment where you installed EXOTIC and run `exotic-gui`.
-   To install or update it first, use the launcher for your operating system
-   as described in [Installation and Running](#installation-and-running).
+2. Activate the environment where you installed the older EXOTIC release and
+   run `exotic-gui`.
 
-3. If you used a checkout launcher, wait for installation or updating to finish.
-   Starting `exotic-gui` directly uses the already installed package.
+3. Wait for the GUI to open.
 
 ![EXOTIC Loading Screen](https://github.com/rzellem/EXOTIC/blob/develop/docs/images/exotic_loading.png)
 

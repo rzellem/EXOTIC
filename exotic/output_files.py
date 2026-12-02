@@ -3139,6 +3139,12 @@ class OutputFiles:
         params_num.update(format_fit_quality_final_params(fit_quality))
         params_num.update(format_empirical_transit_uncertainty_final_params(empirical_uncertainty))
         params_num.update(format_ktmf_decision_final_params(self.fit, photometry_info))
+        flips = getattr(self.fit, 'pier_flips', ())
+        if flips:
+            params_num["Pier flips"] = flips
+            sides = getattr(self.fit, 'pier_side_photometry', None)
+            if sides:
+                params_num["Pier-side photometry"] = sides
         if isinstance(photometry_info, dict) and photometry_info.get('noise_budget_summary'):
             params_num["Photometry noise budget"] = str(photometry_info.get('noise_budget_summary'))
             if photometry_info.get('noise_budget_terms'):
@@ -3301,7 +3307,9 @@ class OutputFiles:
                 params_num["Variable Reference Measurement"] = measurement_summary
 
         if phot_opt:
-            if comp_star == 'ensemble':
+            if getattr(self.fit, 'pier_side_photometry', None):
+                transit_fit_comp_text = "See Pier-side photometry"
+            elif comp_star == 'ensemble':
                 transit_fit_comp_text = "ensemble"
             else:
                 transit_fit_comp_text = (

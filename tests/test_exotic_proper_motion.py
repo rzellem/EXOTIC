@@ -1499,10 +1499,12 @@ def test_img_time_bjd_tdb_prefers_direct_mid_exposure_bjd(monkeypatch):
     import exotic.exotic as exotic_module
 
     header = exotic_module.fits.Header()
-    header["BJD_TDB"] = 2461152.1287422837
-    header["DATE-AVG"] = "2026-04-22T15:05:23.333"
-    header["DATE-UTC"] = "2026-04-22T15:05:08.333"
-    header["EXPTIME"] = 30.0
+    header["BJD_TDB"] = "2461374.966666220687"
+    header["TIMESYS"] = "UTC"
+    header["DATE-OBS"] = "2026-11-30T11:04:26.383000"
+    header["DATE-END"] = "2026-11-30T11:04:36.383000"
+    header["MJD-OBS"] = 61374.46141647
+    header["EXPTIME"] = 10.0
 
     monkeypatch.setattr(
         exotic_module,
@@ -1510,7 +1512,12 @@ def test_img_time_bjd_tdb_prefers_direct_mid_exposure_bjd(monkeypatch):
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("conversion should not run")),
     )
 
-    assert exotic_module.img_time_bjd_tdb(header, {}, {}) == pytest.approx(2461152.1287422837)
+    bjd_tdb, jd_utc, diagnostic = exotic_module.image_timestamp_solution(header, {}, {})
+    assert bjd_tdb == float(header["BJD_TDB"])
+    assert jd_utc == exotic_module.Time("2026-11-30T11:04:31.383000", scale="utc").jd
+    assert diagnostic["conversion"] == "none"
+    assert diagnostic["total_conversion_seconds"] == 0.0
+    assert "mjd_date_comparison" not in diagnostic
 
 
 def test_img_time_bjd_tdb_uses_nina_date_avg_before_start_time(monkeypatch):

@@ -1,4 +1,4 @@
-"""Build hybrid4 for installs and checkouts, using only the standard library.
+"""Prepare hybrid4 for installs and checkouts, using only the standard library.
 
 Concurrent bulk workers share an OS lock. Source modification times determine
 when to rebuild; no science files are read or hashed.
@@ -14,17 +14,26 @@ import platform
 import shutil
 import subprocess
 import sys
+from sysconfig import get_platform
 import time
 
 
 NATIVE = Path(__file__).resolve().parent / 'native'
 ABI_VERSION = 6
+WINDOWS_RUNTIME_DLLS = ('msvcp140.dll', 'vcomp140.dll')
 
 
 def library_filename():
     if sys.platform == 'win32':
         return 'limbdarkfast.dll'
     return 'liblimbdarkfast.dylib' if sys.platform == 'darwin' else 'liblimbdarkfast.so'
+
+
+def library_subpath():
+    filename = Path(library_filename())
+    if sys.platform == 'win32':
+        return Path(get_platform().replace('-', '_')) / filename
+    return filename
 
 
 def msvc_environment():
@@ -86,12 +95,16 @@ def _is_current(library, source_dir):
         stamp = library.stat()
         metadata = json.loads((library.parent / 'build_info.json').read_text(encoding='utf-8'))
         if not (stamp.st_size > 0 and metadata['abi_version'] == ABI_VERSION
-                and metadata['sys_platform'] == sys.platform
-                and metadata['machine'] == platform.machine()):
+                and metadata['sys_platform'] == sys.platform):
+            return False
+        if sys.platform == 'win32' and metadata.get('packaged'):
+            # Git checkouts and ZIP extraction can assign any source mtime.
+            return metadata.get('platform_tag') == get_platform()
+        if metadata['machine'] != platform.machine():
             return False
         # Wheel installers assign new extraction times. A packaged binary is
         # already built with its bundled sources; those times are not edits.
-        # Editable/source checkouts still rebuild after real source changes.
+        # Unix editable/source checkouts still rebuild after real source changes.
         source_root = source_dir.parents[2]
         checkout = (source_root / 'setup.py').is_file() and (source_root / 'pyproject.toml').is_file()
         if metadata.get('packaged') and not checkout:
@@ -112,8 +125,8 @@ def _compile(source_dir, library, build):
         compiler = shutil.which('cl', path=compiler_environment.get('PATH', compiler_environment.get('Path')))
         if not compiler:
             raise RuntimeError('MSVC setup did not provide cl.exe.')
-        command = [compiler, '/nologo', '/O2', '/fp:precise', '/EHsc', '/std:c++14', '/LD',
-                   str(source), f'/Fo{build / "hybrid4_capi.obj"}', '/link',
+        command = [compiler, '/nologo', '/O2', '/fp:precise', '/EHsc', '/std:c++14', '/MT', '/LD',
+                   str(source), f'/Fo{build / "hybrid4_capi.obj"}', '/link', '/MACHINE:X64',
                    f'/OUT:{library}', f'/IMPLIB:{build / "limbdarkfast.lib"}']
     else:
         compiler = shutil.which('c++') or shutil.which('clang++') or shutil.which('g++')
@@ -133,28 +146,50 @@ def _compile(source_dir, library, build):
 
 
 def ensure_hybrid4_native(*, source_dir=None, output_dir=None, build_dir=None, force=False):
-    """Build when absent or stale; return the library path. Errors propagate."""
+    """Return the Windows bundle, or build the library when needed on Unix."""
+    windows_bundle = sys.platform == 'win32' and output_dir is None
     source_dir = Path(source_dir or NATIVE).resolve()
-    output_dir = Path(output_dir or NATIVE).resolve()
+    output_dir = Path(output_dir or (NATIVE / library_subpath()).parent).resolve()
     library = output_dir / library_filename()
     if not force and _is_current(library, source_dir):
         return library
-    build = Path(build_dir).resolve() if build_dir is not None else output_dir / 'build'
+    if windows_bundle:
+        if not force:
+            raise RuntimeError(
+                f'The bundled hybrid4 DLL is missing or incompatible at {library}. '
+                'Use a complete EXOTIC checkout or wheel with x64 Windows Python.'
+            )
+        if get_platform() != 'win-amd64':
+            raise RuntimeError('The Windows hybrid4 build targets x64 Python.')
+    build = Path(build_dir or ((NATIVE if windows_bundle else output_dir) / 'build')).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     build.mkdir(parents=True, exist_ok=True)
     with _build_lock(build / 'hybrid4.lock'):
         if not force and _is_current(library, source_dir):
             return library
-        (output_dir / 'build_info.json').unlink(missing_ok=True)
-        metadata = _compile(source_dir, library, build)
-        (output_dir / 'build_info.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
+        metadata_path = output_dir / 'build_info.json'
+        if windows_bundle:
+            candidate = build / library.name
+            metadata = _compile(source_dir, candidate, build)
+            metadata.pop('command')
+            metadata.update(compiler=Path(metadata['compiler']).name, library=library.name,
+                            platform_tag=get_platform(), runtime_linkage='static', packaged=True)
+            candidate_metadata = build / metadata_path.name
+            candidate_metadata.write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+            candidate.replace(library)
+            candidate_metadata.replace(metadata_path)
+        else:
+            metadata_path.unlink(missing_ok=True)
+            metadata = _compile(source_dir, library, build)
+            metadata_path.write_text(json.dumps(metadata, indent=2), encoding='utf-8')
         print('Built', library, flush=True)
     return library
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--force', action='store_true', help='Rebuild even if current')
+    parser.add_argument('--force', action='store_true',
+                        help='Rebuild even if current and refresh the bundled DLL on Windows')
     args = parser.parse_args()
     print('hybrid4 ready:', ensure_hybrid4_native(force=args.force), flush=True)
 

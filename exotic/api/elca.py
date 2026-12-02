@@ -58,8 +58,10 @@ from ultranest import ReactiveNestedSampler
 
 try:
     from ..utils import format_value_and_uncertainty, format_value_with_uncertainty, residual_plot_limits
+    from ..pier_flip import pier_side_group
 except ImportError:
     from utils import format_value_and_uncertainty, format_value_with_uncertainty, residual_plot_limits
+    from pier_flip import pier_side_group
 
 try:
     from plotting import corner
@@ -552,7 +554,16 @@ def normalized_optional_fit_mask(mask, shape):
     return fit_mask
 
 
-def solve_flux_baseline(model, data, dataerr=None, mask=None):
+def solve_flux_baseline(model, data, dataerr=None, mask=None, groups=None):
+    if groups is not None:
+        result = np.empty_like(model, dtype=float)
+        for group in np.unique(groups):
+            selected = groups == group
+            result[selected] = solve_flux_baseline(
+                model[selected], data[selected], None if dataerr is None else dataerr[selected],
+                None if mask is None else mask[selected],
+            )
+        return result
     model = np.asarray(model, dtype=float)
     data = np.asarray(data, dtype=float)
     weights = np.ones(model.shape, dtype=float)
@@ -605,6 +616,13 @@ def solve_flux_baseline_uncertainty(model, dataerr, mask=None):
     if not np.isfinite(denom) or denom <= 0:
         return 0.0
     return (1.0 / denom) ** 0.5
+
+
+def replay_pier_flux_baseline(model, context):
+    return solve_flux_baseline(
+        model, context['data'], context['dataerr'], mask=context['baseline_static_mask'],
+        groups=context['pier_side_groups'],
+    )
 
 
 def mc_a1(m_a2, sig_a2, transit, airmass, data, dataerr=None, n=10000, mask=None):
@@ -822,6 +840,13 @@ class lc_fitter(object):
         # Optimizers update their working parameters on every evaluation. Keep
         # those trial values out of the caller's published starting priors.
         self.prior = copy.deepcopy(prior)
+        flip_midpoints = self.prior.get('_pier_flip_midpoints', ())
+        self.pier_side_groups = pier_side_group(time, flip_midpoints) if flip_midpoints else None
+        if self.pier_side_groups is not None and np.unique(self.pier_side_groups).size > 1:
+            bounds = {key: value for key, value in bounds.items() if key not in ('a0', 'a1')}
+            fixed_flux_baseline = False
+        else:
+            self.pier_side_groups = None
         self.bounds = bounds
         self.max_ncalls = 2e5
         self.verbose = verbose
@@ -915,9 +940,30 @@ class lc_fitter(object):
         self.parameters['a1'] = value
         self.errors['a1'] = error
 
+    def _profile_flux_baseline(self, model):
+        return solve_flux_baseline(
+            model, self.data, self.dataerr, mask=self._get_baseline_fit_mask(),
+            groups=getattr(self, 'pier_side_groups', None),
+        )
+
+    def _pier_side_baseline_at(self, values, times):
+        groups = getattr(self, 'pier_side_groups', None)
+        if groups is None:
+            return get_flux_baseline(values)
+        if values is self.parameters and hasattr(self, 'pier_side_flux_baselines'):
+            scales = self.pier_side_flux_baselines
+        else:
+            model = self._transit_model(self.time, values) * airmass_trend(
+                values.get('a2', 0), self.airmass, reference=self._get_airmass_reference(),
+            )
+            gains = self._profile_flux_baseline(model)
+            scales = [gains[groups == group][0] for group in (0, 1)]
+        index = pier_side_group(times, self.prior['_pier_flip_midpoints'])
+        return np.asarray(scales)[index]
+
     def _values_with_analytic_flux_baseline(self, values):
         values = copy.deepcopy(values)
-        if not self._uses_analytic_flux_baseline():
+        if not self._uses_analytic_flux_baseline() or getattr(self, 'pier_side_groups', None) is not None:
             return values
 
         try:
@@ -1038,7 +1084,7 @@ class lc_fitter(object):
         native_arrays = len(shape) == 1 and all(
             np.asarray(value).shape == shape for value in (self.data, self.dataerr, self.airmass)
         )
-        supported = native_model and standard_model and native_arrays
+        supported = native_model and standard_model and native_arrays and getattr(self, 'pier_side_groups', None) is None
         if requested == 'cpp' and not supported:
             raise ValueError('C++ likelihood requires the standard native transit model and matching 1D fit arrays.')
         return 'cpp' if supported and requested != 'python' else 'python'
@@ -1061,7 +1107,7 @@ class lc_fitter(object):
         )
 
     def _build_systematics_model(self, values):
-        return get_flux_baseline(values) * airmass_trend(
+        return self._pier_side_baseline_at(values, self.time) * airmass_trend(
             values.get('a2', 0),
             self.airmass,
             reference=self._get_airmass_reference(),
@@ -1094,7 +1140,7 @@ class lc_fitter(object):
         else:
             airmass_values = np.zeros(times.shape, dtype=float)
 
-        return get_flux_baseline(values) * airmass_trend(
+        return self._pier_side_baseline_at(values, times) * airmass_trend(
             values.get('a2', 0),
             airmass_values,
             reference=self._get_airmass_reference(),
@@ -4132,9 +4178,7 @@ class lc_fitter(object):
             if self._has_free_flux_baseline() or self._uses_fixed_flux_baseline():
                 curve *= get_flux_baseline(values)
             else:
-                curve *= solve_flux_baseline(
-                    curve, self.data, self.dataerr, mask=self._get_baseline_fit_mask(),
-                )
+                curve *= self._profile_flux_baseline(curve)
             return np.asarray(curve, dtype=float), ingress
 
         center = evaluate(coordinates)
@@ -4175,7 +4219,8 @@ class lc_fitter(object):
         vectors, singular_values = vectors[keep], singular_values[keep]
         rank = len(singular_values)
         profiled_baseline = not (self._has_free_flux_baseline() or self._uses_fixed_flux_baseline())
-        dof = max(len(self.time) - rank - int(profiled_baseline), 1)
+        baseline_count = 2 if getattr(self, 'pier_side_groups', None) is not None else int(profiled_baseline)
+        dof = max(len(self.time) - rank - baseline_count, 1)
         variance = max(1.0, float(np.sum(((self.data - curve) / self.dataerr) ** 2) / dof))
 
         def uncertainty(gradient):
@@ -4306,12 +4351,7 @@ class lc_fitter(object):
             elif self._uses_fixed_flux_baseline():
                 model *= get_flux_baseline(self.prior)
             else:
-                model *= solve_flux_baseline(
-                    model,
-                    self.data,
-                    self.dataerr,
-                    mask=self._get_baseline_fit_mask(),
-                )
+                model *= self._profile_flux_baseline(model)
             return with_duration_prior((self.data - model) / self.dataerr)
 
         def scaled_residual_function(residual_function):
@@ -4426,9 +4466,7 @@ class lc_fitter(object):
             model = self._transit_model(self.time, self.parameters) * airmass_trend(
                 self.parameters.get('a2', 0), self.airmass, reference=self._get_airmass_reference(),
             )
-            self._set_flux_baseline(solve_flux_baseline(
-                model, self.data, self.dataerr, mask=self._get_baseline_fit_mask(),
-            ))
+            self._set_flux_baseline(float(np.median(self._profile_flux_baseline(model))))
             self.lm_model_evaluations += 1
 
     def create_fit_variables(self):
@@ -4436,7 +4474,17 @@ class lc_fitter(object):
         self._apply_fixed_parameter_errors()
         self._update_plot_geometry()
         if np.ndim(self.airmass) != 2:
-            if self._has_free_flux_baseline():
+            if getattr(self, 'pier_side_groups', None) is not None:
+                systematics = self.transit * airmass_trend(
+                    self.parameters.get('a2', 0), self.airmass, reference=self._get_airmass_reference(),
+                )
+                fitted_scales = self._profile_flux_baseline(systematics)
+                self.pier_side_flux_baselines = [
+                    float(fitted_scales[self.pier_side_groups == group][0]) for group in (0, 1)
+                ]
+                flux_scale = float(np.median(fitted_scales))
+                flux_scale_err = 0.0
+            elif self._has_free_flux_baseline():
                 flux_scale = get_flux_baseline(self.parameters)
                 flux_scale_err = self.errors.get('a0', self.errors.get('a1', 0.0))
             elif self._uses_fixed_flux_baseline():
@@ -4758,6 +4806,11 @@ class lc_fitter(object):
             'duration_prior_valid': duration_prior_valid,
             'expected_duration': expected_duration, 'sigma_log_duration': sigma_log_duration,
         }
+        if self.pier_side_groups is not None:
+            self.orbital_likelihood_context.update(
+                pier_side_groups=self.pier_side_groups.copy(),
+                dataerr=np.asarray(self.dataerr, dtype=float).copy(),
+            )
 
         def solve_flux_baseline_for_model(model):
             mask = baseline_static_mask & np.isfinite(model) & (model != 0)
@@ -4815,6 +4868,8 @@ class lc_fitter(object):
                     model *= fixed_flux_baseline_value
                 elif has_free_flux_baseline:
                     model *= get_flux_baseline(physical)
+                elif self.pier_side_groups is not None:
+                    model *= self._profile_flux_baseline(model)
                 else:
                     model *= solve_flux_baseline_for_model(model)
             except Exception:
@@ -5113,6 +5168,11 @@ class lc_fitter(object):
         if include_rejected:
             _plot_group('rejected_', '#d62728', 'x', '_nolegend_', 9)
 
+    def residual_plot_percent(self):
+        if getattr(self, 'pier_side_groups', None) is not None:
+            return (self.detrended - self.transit) * 100
+        return self.residuals / np.median(self.data) * 100
+
     def plot_bestfit(
         self,
         title="",
@@ -5259,12 +5319,13 @@ class lc_fitter(object):
                 include_rejected=show_rejected_points,
             )
 
+        residual_percent = self.residual_plot_percent()
         if phase:
             si = np.argsort(self.phase)
             bt2, br2, _ = time_bin(self.phase[si] * self.parameters['per'],
                                    self.residuals[si] / np.median(self.data) * 1e2, bin_dt)
-            axs[1].plot(self.phase, self.residuals / np.median(self.data) * 1e2, 'k.', alpha=1.0,
-                        label=r'$\sigma$ = {:.2f} %'.format(np.std(self.residuals / np.median(self.data) * 1e2)))
+            axs[1].plot(self.phase, residual_percent, 'k.', alpha=1.0,
+                        label=r'$\sigma$ = {:.2f} %'.format(np.std(residual_percent)))
             if show_binned_points:
                 axs[1].plot(bt2 / self.parameters['per'], br2, 'bs', alpha=1, zorder=2)
             axs[1].set_xlim([min(self.phase_upsample), max(self.phase_upsample)])
@@ -5299,9 +5360,9 @@ class lc_fitter(object):
             axs[0].set_xlim([min(self.phase_upsample), max(self.phase_upsample)])
             axs[0].set_xlabel("Phase ", fontsize=14)
         else:
-            bt, br, _ = time_bin(self.time, self.residuals / np.median(self.data) * 1e2, bin_dt)
-            axs[1].plot(self.time, self.residuals / np.median(self.data) * 1e2, 'k.', alpha=1.0,
-                        label=r'$\sigma$ = {:.2f} %'.format(np.std(self.residuals / np.median(self.data) * 1e2)))
+            bt, br, _ = time_bin(self.time, residual_percent, bin_dt)
+            axs[1].plot(self.time, residual_percent, 'k.', alpha=1.0,
+                        label=r'$\sigma$ = {:.2f} %'.format(np.std(residual_percent)))
             if show_binned_points:
                 axs[1].plot(bt, br, 'bs', alpha=1, zorder=2, label=r'$\sigma$ = {:.2f} %'.format(np.std(br)))
             axs[1].set_xlim([min(self.time_upsample), max(self.time_upsample)])
@@ -5344,7 +5405,7 @@ class lc_fitter(object):
         axs[0].legend(loc='best')
         axs[1].set_ylabel("Residuals [%]", fontsize=14)
         axs[1].grid(True, ls='--', axis='y')
-        axs[1].set_ylim(residual_plot_limits(self.residuals / np.median(self.data) * 1e2))
+        axs[1].set_ylim(residual_plot_limits(residual_percent))
         return f, axs
 
     def _triangle_plot_inclination_payload(self, payload):

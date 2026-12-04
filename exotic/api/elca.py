@@ -4749,7 +4749,7 @@ class lc_fitter(object):
         )
         direct_sample_assignments = [
             (bound_key, index)
-            for index, bound_key in enumerate(bound_keys)
+            for index, (bound_key, _) in enumerate(zip(bound_keys, sampled_keys))
             if index != impact_parameter_index
         ]
         time = self.time

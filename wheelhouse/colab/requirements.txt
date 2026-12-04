@@ -7,7 +7,7 @@ bottleneck==1.6.1
 colour-demosaicing==0.2.7
 colour-science==0.4.7
 corner==2.3.0
-exotic==4.3.2.dev230+ge59fb2480.d20261203
+exotic==4.3.2.dev232+g9e42044d8
 exoticcolab==0.1.dev71+gef0aa1741
 imreg-dft==2.0.0
 jedi==0.20.1

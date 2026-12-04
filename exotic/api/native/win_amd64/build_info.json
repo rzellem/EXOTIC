@@ -1,0 +1,14 @@
+{
+  "compiler": "cl.EXE",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "sys_platform": "win32",
+  "machine": "AMD64",
+  "abi_version": 6,
+  "built_utc": "2026-12-01T00:01:50.238400+00:00",
+  "upstream_revision": "120caecc7d6d1d60c10cf0ed4ec27e4dede952db",
+  "floating_point": "Double precision; fast-math disabled",
+  "library": "limbdarkfast.dll",
+  "platform_tag": "win-amd64",
+  "runtime_linkage": "static",
+  "packaged": true
+}

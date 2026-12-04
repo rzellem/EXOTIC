@@ -121,7 +121,7 @@ def test_estimate_from_an_actual_least_squares_fit():
 @pytest.mark.parametrize('fractional_error, keep_free', [(0.05, True), (0.1, True), (0.3, False), (None, False)])
 @pytest.mark.parametrize('forced', [False, True])
 @pytest.mark.parametrize('sample_impact_parameter', [False, True])
-def test_scout_decides_before_first_ultranest_and_restores_input_geometry(
+def test_scout_selects_inclination_prior_before_first_ultranest(
     monkeypatch, fractional_error, keep_free, forced, sample_impact_parameter,
 ):
     import exotic.exotic as ex
@@ -149,23 +149,124 @@ def test_scout_decides_before_first_ultranest_and_restores_input_geometry(
         max_rprs_retries=0, max_ars_retries=0, max_impact_parameter_retries=0,
     )
     assert calls[0][0] == 'lm' and calls[-1][0] == 'ns'
-    assert ('inc' in calls[-1][2]) is (keep_free or forced)
+    assert 'inc' in calls[-1][2]
     assert calls[-1][3]['use_impactparameter_rather_than_inclination_to_fit'] is sample_impact_parameter
     assert set(calls[-1][2]) >= {'rprs', 'ars', 'tmid'}
     assert ('inc' in bounds) and prior['inc'] == 88.0  # caller input is untouched
+    assert 'inc' not in calls[-1][3].get('fixed_parameter_errors', {})
+    inclination_prior = calls[-1][3].get('inclination_prior')
     if keep_free or forced:
-        assert calls[-1][1]['inc'] == 87.2
-        assert 'inc' not in calls[-1][3].get('fixed_parameter_errors', {})
+        assert inclination_prior is None
     else:
-        assert calls[-1][1]['inc'] == 88.0
-        assert calls[-1][3]['fixed_parameter_errors']['inc'] == 0.2
-        assert fit.pre_ultranest_geometry_information['conditional_on_supplied_geometry']
+        assert inclination_prior == {'mean': 88.0, 'sigma': 0.2}
+        assert fit.pre_ultranest_geometry_information['inclination_prior'] == inclination_prior
     assert fit.pre_ultranest_geometry_information['meets_target'] is keep_free
     assert fit.pre_ultranest_geometry_information['force_fit_inclination'] is forced
     assert fit.force_fit_inclination is forced
     # Later baseline/full-resolution fits can reassess the original free
     # geometry, rather than inheriting a decision from a coarse input series.
     assert 'inc' in ex.get_posterior_refit_final_bounds(fit, bounds)
+
+
+def test_weak_geometry_without_inclination_uncertainty_remains_free():
+    import exotic.exotic as ex
+
+    source = model_at_solution()
+    _, bounds, errors, prior = ex.apply_pre_ultranest_geometry_information(
+        source.parameters, source.bounds, {'inc': 0.3},
+        {'available': True, 'meets_target': False}, {'inc': 87},
+        force_fit_inclination=False,
+    )
+    assert 'inc' in bounds and 'inc' not in errors
+    assert prior is None
+
+
+@pytest.mark.parametrize('duration_applied', [True, False])
+def test_inclination_prior_samples_in_degrees_and_respects_duration_prior(duration_applied):
+    source = model_at_solution()
+    duration_prior = {'applied': duration_applied, 'expected_duration': 0.1, 'sigma_log_duration': 0.1}
+    fit = lc_fitter(
+        source.time, source.data, source.dataerr, source.airmass,
+        source.parameters, source.bounds, mode=None,
+        inclination_prior={'mean': 87, 'sigma': 0.15},
+        duration_prior=duration_prior,
+    )
+    fit.mode = 'ns'
+    cube = np.array([[0.1, 0.5, 0.01, 0.5], [0.1, 0.5, 0.99, 0.5],
+                     [0.9, 0.5, 0.99, 0.5]])
+    points = fit._sample_point_from_unit_cube(cube)
+    assert fit._get_sampled_keys() == ['rprs', 'ars', 'inc', 'tmid']
+    assert fit.duration_prior == duration_prior
+    assert source.bounds['inc'][0] < points[0, 2] < 87 < points[1, 2] < source.bounds['inc'][1]
+    assert points[2, 2] == points[1, 2]
+    np.testing.assert_allclose(fit._unit_cube_from_sample_points(points), cube)
+
+
+def test_inclination_prior_uses_the_input_value_and_requires_its_uncertainty():
+    from exotic.exotic import gaussian_inclination_prior
+
+    assert gaussian_inclination_prior({'inc': 93, 'incUnc': 0.2}) == {'mean': 87, 'sigma': 0.2}
+    assert gaussian_inclination_prior({'inc': 87, 'inc_unc': 0}) is None
+    assert gaussian_inclination_prior({'inc': 93, 'incUncNeg': -0.13, 'incUncPos': 0.004}) == {
+        'mean': 87, 'sigma_lower': 0.004, 'sigma_upper': 0.13,
+    }
+
+
+def test_asymmetric_inclination_preserves_quantiles_and_inverts_the_truncated_prior():
+    from scipy.special import ndtr
+
+    from exotic.exotic import build_search_restriction_prior_from_planet_dict, gaussian_inclination_prior
+
+    source = model_at_solution()
+    planet = {'inc': 87.13, 'incUnc': 0.004, 'incUncNeg': -0.13, 'incUncPos': 0.004}
+    reference = build_search_restriction_prior_from_planet_dict(planet)
+    fit = lc_fitter(
+        source.time, source.data, source.dataerr, source.airmass, source.parameters, source.bounds,
+        mode=None, inclination_prior=gaussian_inclination_prior(reference),
+    )
+    cube = np.full((5, 4), 0.5)
+    cube[:, 2] = [0, ndtr(-1), 0.5, ndtr(1), 1]
+    points = fit._sample_point_from_unit_cube(cube)
+    np.testing.assert_allclose(points[:, 2], [fit.bounds['inc'][0], 87.0, 87.13, 87.134, fit.bounds['inc'][1]])
+    np.testing.assert_allclose(fit._unit_cube_from_sample_points(points), cube, atol=1e-11)
+
+    fit.bounds['inc'] = [87.131, 87.135]
+    points = fit._sample_point_from_unit_cube(cube)
+    np.testing.assert_allclose(points[[0, -1], 2], fit.bounds['inc'])
+    np.testing.assert_allclose(fit._unit_cube_from_sample_points(points), cube, atol=1e-11)
+
+
+def test_catalogue_inclination_errors_follow_the_selected_solution():
+    from exotic.exotic import preserve_selected_transit_errors
+
+    archive = {'inc': 87.13, 'incUnc': 0.023, 'incUncNeg': -0.13, 'incUncPos': 0.004}
+    selected = {'inc': 87.13, 'incUnc': 0.023}
+    preserve_selected_transit_errors(selected, selected.copy(), archive)
+    assert selected == archive
+
+    selected['inc'] = 88.0
+    preserve_selected_transit_errors(selected, archive, archive)
+    assert selected == {'inc': 88.0, 'incUnc': 0.023}
+
+
+def test_depth_reporting_evaluates_correlated_geometry_draws(monkeypatch):
+    from exotic import transit_depth
+
+    fit = model_at_solution()
+    fit.inclination_prior = {'mean': 87, 'sigma': 0.6}
+    fit.sampled_keys = ['inc', 'rprs', 'tmid']
+    inclination = np.degrees(np.arccos(np.array([0.50, 0.60, 0.70]) / fit.parameters['ars']))
+    fit.results = {'weighted_samples': {
+        'points': np.column_stack((inclination, [0.05, 0.06, 0.07], [-0.02, 0, 0.03])),
+        'weights': [0.25, 0.50, 0.25],
+    }}
+    fit.errors = {}
+    monkeypatch.setattr(transit_depth, 'observable_depth_fraction',
+                        lambda p, **kwargs: p['rprs'] - 0.1 * p['ars'] * np.cos(np.radians(p['inc'])) + 0.004)
+    result = transit_depth.fit_transit_depth_summary(fit)
+    assert result['observable_depth'] == pytest.approx(0.4)
+    assert result['observable_depth_error'] == pytest.approx(0)
+    assert result['area_depth_error'] > 0
 
 
 @pytest.mark.parametrize('pre_points,post_points', [(5, 0), (0, 5), (0, 0)])

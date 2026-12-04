@@ -6,6 +6,7 @@ from astropy.io import fits
 
 import exotic.inputs as inputs_module
 from exotic.inputs import Inputs, camera, parse_aavso_prereduced_overrides
+from exotic.utils import NEXTASTRO_ELEVATION_URL, OPEN_ELEVATION_TIMEOUT, OPEN_ELEVATION_URL
 
 
 @pytest.mark.parametrize("prompted", [False, True])
@@ -90,6 +91,7 @@ def test_elevation_calls_open_elevation_when_inits_and_fits_values_are_blank(
 ):
     calls = []
     monkeypatch.setattr(inputs_module, "open_elevation", lambda lat, long: calls.append((lat, long)) or lookup_elevation)
+    monkeypatch.setattr(inputs_module, "nextastro_elevation", lambda *args: pytest.fail("Unexpected fallback lookup"))
     monkeypatch.setattr(inputs_module, "animate_toggle", lambda *args: None)
 
     result = inputs_module.elevation(
@@ -98,6 +100,32 @@ def test_elevation_calls_open_elevation_when_inits_and_fits_values_are_blank(
 
     assert result == pytest.approx(lookup_elevation)
     assert calls == [(-33.8, 151.2)]
+
+
+@pytest.mark.parametrize(("archive_height", "expected"), [(82.5, 82.5), (0.0, 0.0), (-25.0, -25.0), (None, 0.0)])
+def test_elevation_uses_nextastro_after_open_elevation_retries(monkeypatch, archive_height, expected):
+    calls = []
+
+    def get(url, *, params, timeout):
+        calls.append((url, params, timeout))
+        if url == OPEN_ELEVATION_URL:
+            raise requests.Timeout("Open-Elevation timed out")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"elevation_m": archive_height}).encode()
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(inputs_module, "open_elevation", inputs_module.open_elevation.retry_with(wait=lambda _: 0))
+    monkeypatch.setattr(inputs_module, "animate_toggle", lambda *args: None)
+    monkeypatch.setattr(inputs_module, "user_input", lambda *args, **kwargs: pytest.fail("Unexpected elevation prompt"))
+
+    assert inputs_module.elevation("", -33.8, 151.2, non_interactive_run=True) == expected
+    assert calls == [
+        (OPEN_ELEVATION_URL, {"locations": "-33.8,151.2"}, OPEN_ELEVATION_TIMEOUT),
+    ] * 3 + [
+        (NEXTASTRO_ELEVATION_URL, {"lat": -33.8, "lon": 151.2}, OPEN_ELEVATION_TIMEOUT),
+    ]
 
 
 @pytest.mark.parametrize("invalid_inits_value", ("not-a-number", "nan", "inf"))
@@ -110,9 +138,10 @@ def test_elevation_treats_invalid_inits_value_as_missing(monkeypatch, invalid_in
     assert result == pytest.approx(81.0)
 
 
-def test_elevation_prompts_when_open_elevation_exhausts_its_retries(monkeypatch):
+def test_elevation_prompts_when_both_providers_fail(monkeypatch):
     prompts = []
     monkeypatch.setattr(inputs_module, "open_elevation", lambda lat, long: None)
+    monkeypatch.setattr(inputs_module, "nextastro_elevation", lambda lat, long: None)
     monkeypatch.setattr(inputs_module, "animate_toggle", lambda *args: None)
     monkeypatch.setattr(
         inputs_module,
@@ -130,6 +159,7 @@ def test_elevation_prompts_when_open_elevation_exhausts_its_retries(monkeypatch)
 def test_elevation_defaults_to_zero_without_prompt_when_non_interactive_lookup_fails(monkeypatch, lookup_elevation):
     messages = []
     monkeypatch.setattr(inputs_module, "open_elevation", lambda lat, long: lookup_elevation)
+    monkeypatch.setattr(inputs_module, "nextastro_elevation", lambda lat, long: None)
     monkeypatch.setattr(inputs_module, "animate_toggle", lambda *args: None)
     monkeypatch.setattr(inputs_module, "user_input", lambda *args, **kwargs: pytest.fail("Unexpected elevation prompt"))
     monkeypatch.setattr(inputs_module, "log_info", lambda message, **kwargs: messages.append((message, kwargs)))
@@ -719,6 +749,7 @@ def test_complete_red_resolves_elevation_and_fits_binning(tmp_path, monkeypatch,
 
     monkeypatch.setattr(inputs_module, "user_input", fail_on_prompt)
     monkeypatch.setattr(inputs_module, "open_elevation", lambda *args: False)
+    monkeypatch.setattr(inputs_module, "nextastro_elevation", lambda *args: None)
     monkeypatch.setattr(inputs_module, "animate_toggle", lambda *args: None)
 
     inputs = Inputs(init_opt="y")

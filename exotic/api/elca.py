@@ -54,6 +54,7 @@ from scipy import spatial
 from scipy.optimize import OptimizeResult, least_squares
 from scipy.signal import savgol_filter
 from scipy.special import ndtr, ndtri
+from scipy.stats import truncnorm
 from ultranest import ReactiveNestedSampler
 
 try:
@@ -830,6 +831,7 @@ class lc_fitter(object):
         exposure_smearing_supersample=DEFAULT_EXPOSURE_SMEARING_SUPERSAMPLE,
         exposure_smearing_change_tolerance=DEFAULT_EXPOSURE_SMEARING_CHANGE_TOLERANCE,
         ultranest_warmstart_source=None,
+        inclination_prior=None,
         likelihood_backend='auto',
     ):
         self.time = time
@@ -855,7 +857,10 @@ class lc_fitter(object):
         self.likelihood_backend_requested = likelihood_backend
         self.likelihood_backend = None
         self.neighbors = neighbors
-        self.use_impactparameter_rather_than_inclination_to_fit = use_impactparameter_rather_than_inclination_to_fit
+        self.inclination_prior = dict(inclination_prior) if inclination_prior and 'inc' in self.bounds else None
+        self.use_impactparameter_rather_than_inclination_to_fit = (
+            use_impactparameter_rather_than_inclination_to_fit and not self.inclination_prior
+        )
         self.duration_prior = copy.deepcopy(duration_prior) if isinstance(duration_prior, dict) else None
         self.keep_ultranest_sampler = bool(keep_ultranest_sampler)
         self.baseline_fit_mask = self._coerce_baseline_fit_mask(baseline_fit_mask)
@@ -1853,6 +1858,12 @@ class lc_fitter(object):
         inc_indices = [i for i, key in enumerate(bound_keys) if key == 'inc']
 
         sample_point = lower_bounds + bound_widths * upars_array
+        if getattr(self, 'inclination_prior', None) and inc_indices:
+            index = inc_indices[0]
+            center, sigma_lower, sigma_upper, lower, upper = self._inclination_prior_geometry()
+            z = truncnorm.ppf(upars_array[..., index], lower, upper)
+            sample_point[..., index] = center + z * np.where(z < 0, sigma_lower, sigma_upper)
+            return sample_point
         if not uses_internal_impact_parameter or not inc_indices:
             return sample_point
 
@@ -1894,6 +1905,18 @@ class lc_fitter(object):
 
         return sample_point
 
+    def _inclination_prior_geometry(self):
+        prior = self.inclination_prior
+        center = prior['mean']
+        sigma_lower = prior.get('sigma_lower', prior.get('sigma'))
+        sigma_upper = prior.get('sigma_upper', prior.get('sigma'))
+        lower, upper = np.asarray(self.bounds['inc'], dtype=float) - center
+        # Scale each half of a standard normal separately so the reported
+        # central value and one-sigma quantiles survive before truncation.
+        return (center, sigma_lower, sigma_upper,
+                lower / (sigma_lower if lower < 0 else sigma_upper),
+                upper / (sigma_lower if upper < 0 else sigma_upper))
+
     def _unit_cube_from_sample_points(self, sample_points, bound_keys=None):
         bound_keys = list(self.bounds.keys()) if bound_keys is None else list(bound_keys)
         points = np.asarray(sample_points, dtype=float)
@@ -1914,7 +1937,13 @@ class lc_fitter(object):
             raise ValueError("Expanded-prior bounds are not finite and increasing.")
 
         unit_points = (points_2d - boundarray[:, 0]) / widths
-        if self._uses_internal_impact_parameter() and 'inc' in bound_keys:
+        if getattr(self, 'inclination_prior', None) and 'inc' in bound_keys:
+            index = bound_keys.index('inc')
+            center, sigma_lower, sigma_upper, lower, upper = self._inclination_prior_geometry()
+            offsets = points_2d[:, index] - center
+            z = offsets / np.where(offsets < 0, sigma_lower, sigma_upper)
+            unit_points[:, index] = truncnorm.cdf(z, lower, upper)
+        elif self._uses_internal_impact_parameter() and 'inc' in bound_keys:
             inc_index = bound_keys.index('inc')
             upper_bounds = self._get_impact_parameter_upper_bounds_for_sample_points(
                 points_2d,
@@ -2007,6 +2036,7 @@ class lc_fitter(object):
             'exposure_times_days',
             'baseline_fit_mask',
             'duration_prior',
+            'inclination_prior',
             'fixed_flux_baseline',
             'use_impactparameter_rather_than_inclination_to_fit',
         )
@@ -2335,7 +2365,7 @@ class lc_fitter(object):
         impact_parameter = None
 
         for value, bound_key, sampled_key in zip(sample_point, bound_keys, sampled_keys):
-            if sampled_key == 'b' and bound_key == 'inc':
+            if bound_key == 'inc' and sampled_key == 'b':
                 impact_parameter = value
                 continue
             physical[bound_key] = value
@@ -4712,19 +4742,16 @@ class lc_fitter(object):
         self.parameters = copy.deepcopy(self.prior)
 
         base_physical = dict(self.prior)
-        direct_sample_assignments = [
-            (bound_key, index)
-            for index, (bound_key, sampled_key) in enumerate(zip(bound_keys, sampled_keys))
-            if not (sampled_key == 'b' and bound_key == 'inc')
-        ]
         impact_parameter_index = next(
-            (
-                index
-                for index, (bound_key, sampled_key) in enumerate(zip(bound_keys, sampled_keys))
-                if sampled_key == 'b' and bound_key == 'inc'
-            ),
+            (index for index, (bound_key, sampled_key) in enumerate(zip(bound_keys, sampled_keys))
+             if bound_key == 'inc' and sampled_key == 'b'),
             None,
         )
+        direct_sample_assignments = [
+            (bound_key, index)
+            for index, bound_key in enumerate(bound_keys)
+            if index != impact_parameter_index
+        ]
         time = self.time
         data = np.asarray(self.data, dtype=float)
         dataerr = np.asarray(self.dataerr, dtype=float)
@@ -4937,6 +4964,8 @@ class lc_fitter(object):
             return np.maximum(0.0, upper)
 
         def prior_transform(upars):
+            if getattr(self, 'inclination_prior', None):
+                return self._sample_point_from_unit_cube(upars, bound_keys)
             upars_array = np.asarray(upars, dtype=float)
             sample_points = prior_lower_bounds + prior_bound_widths * upars_array
             if not self.impact_parameter_sampled_directly or prior_inc_index is None:

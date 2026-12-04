@@ -15,6 +15,20 @@ def gaussian_transit(times, center, depth=.018):
     return 1 - depth * np.exp(-.5 * ((np.asarray(times) - center) / .01) ** 2)
 
 
+@pytest.mark.parametrize('cycle', [-10, 10])
+def test_ephemeris_bounds_propagate_each_error_side(cycle):
+    epoch, period = 2459000., 3.
+    tmid = epoch + cycle * period
+    result = ex.estimate_ephemeris_tmid_and_bounds(
+        tmid + np.array([-.001, 0., .001]), epoch, period, .01, .001, sigma_multiplier=1.,
+        planet_uncertainties={'midTUncNeg': -.01, 'midTUncPos': .02, 'pPerUncNeg': -.003, 'pPerUncPos': .007},
+    )
+    per_low, per_high = (.003, .007) if cycle > 0 else (.007, .003)
+    lower, upper = np.hypot([.01, .02], [10 * per_low, 10 * per_high])
+    np.testing.assert_allclose(result['uncertainty_sides'], [lower, upper])
+    np.testing.assert_allclose(np.asarray(result['bounds']) - tmid, [-lower, upper], atol=1e-9)
+
+
 def grid_fitter(calls, depth=.018):
     def fit(times, flux, errors, airmass, prior, bounds, mode=None, **kwargs):
         calls.append({key: list(value) for key, value in bounds.items()})

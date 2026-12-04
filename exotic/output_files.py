@@ -36,6 +36,8 @@ def posterior_reporting_metadata(fit, orbital_budget=None):
                 timing_comparison['best_fit_minus_median'] = (model_value - median) * 86400
     return {
         'posterior_summaries': getattr(fit, 'posterior_summaries', {}) or {},
+        'joint_transit_depth_intervals': joint_transit_depth_posterior(fit),
+        'gaussian_inclination_prior': getattr(fit, 'inclination_prior', None),
         'posterior_summary_status': getattr(fit, 'posterior_summary_status', 'unavailable'),
         'posterior_distribution_estimates': estimates,
         'timing_estimator_differences_seconds': timing_comparison,
@@ -55,7 +57,7 @@ def posterior_reporting_metadata(fit, orbital_budget=None):
             'The Gaussian centre and sigma maximise the normal-model weighted likelihood; sigma is not a '
             'replacement for an asymmetric credible interval. Histogram bin width is a resolution diagnostic, '
             'not an error bar. Neither estimate changes the fitted transit model.'
-            ' No Gaussian is fitted to impact parameter or inclination.'
+            ' No Gaussian approximation is fitted to the impact-parameter or inclination posterior.'
         ),
     }
 
@@ -72,6 +74,7 @@ try:
         format_value_and_uncertainty,
         format_value_with_uncertainty,
         normalized_magnitude_error,
+        positive_uncertainty_pair,
         round_to_2,
         rounded_magnitude_error,
         rounded_magnitude_value,
@@ -90,6 +93,7 @@ except ImportError:
         format_value_and_uncertainty,
         format_value_with_uncertainty,
         normalized_magnitude_error,
+        positive_uncertainty_pair,
         round_to_2,
         rounded_magnitude_error,
         rounded_magnitude_value,
@@ -110,6 +114,7 @@ try:
         OBSERVABLE_DEPTH_LABEL,
         PRIOR_OBSERVABLE_DEPTH_LABEL,
         fit_transit_depth_summary,
+        joint_transit_depth_posterior,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
     )
@@ -120,6 +125,7 @@ except ImportError:
         OBSERVABLE_DEPTH_LABEL,
         PRIOR_OBSERVABLE_DEPTH_LABEL,
         fit_transit_depth_summary,
+        joint_transit_depth_posterior,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
     )
@@ -1203,7 +1209,7 @@ def format_aavso_json_header(name, payload, preserve_nulls=False):
     return f"#{name}={dumps(payload, sort_keys=True)}\n"
 
 
-def aavso_result_entry(value, uncertainty=None, units=None):
+def aavso_result_entry(value, uncertainty=None, units=None, *, uncertainty_lower=None, uncertainty_upper=None):
     value = finite_float(value)
     uncertainty = finite_float(uncertainty)
     if not np.isfinite(value):
@@ -1217,6 +1223,9 @@ def aavso_result_entry(value, uncertainty=None, units=None):
     entry = {'value': value_text}
     if np.isfinite(uncertainty) and uncertainty >= 0:
         entry['uncertainty'] = uncertainty_text
+    sides = positive_uncertainty_pair(uncertainty_lower, uncertainty_upper)
+    if sides is not None:
+        entry.update(value=str(value), uncertainty_lower=sides[0], uncertainty_upper=sides[1])
     if units:
         entry['units'] = units
     return entry
@@ -3892,10 +3901,18 @@ def aavso_dicts(planet_dict, fit, info_dict, durs, ld0, ld1, ld2, ld3):
     if not np.isfinite(rprs_report_error) or rprs_report_error < 0:
         rprs_report_error = finite_float(planet_dict.get('rprsUnc'))
     priors = {
-        'Period': aavso_result_entry(planet_dict['pPer'], planet_dict['pPerUnc'], units="days"),
-        'Rp/R*': aavso_result_entry(planet_dict['rprs'], planet_dict['rprsUnc']),
-        'a/R*': aavso_result_entry(planet_dict['aRs'], planet_dict['aRsUnc']),
-        'inc': aavso_result_entry(planet_dict['inc'], planet_dict['incUnc'], units="degrees"),
+        'Period': aavso_result_entry(planet_dict['pPer'], planet_dict['pPerUnc'], units="days",
+                                   uncertainty_lower=planet_dict.get('pPerUncNeg'), uncertainty_upper=planet_dict.get('pPerUncPos')),
+        'Tc': aavso_result_entry(planet_dict.get('midT'), planet_dict.get('midTUnc'), units="days",
+                               uncertainty_lower=planet_dict.get('midTUncNeg'), uncertainty_upper=planet_dict.get('midTUncPos')),
+        'Rp/R*': aavso_result_entry(planet_dict['rprs'], planet_dict['rprsUnc'],
+                                  uncertainty_lower=planet_dict.get('rprsUncNeg'), uncertainty_upper=planet_dict.get('rprsUncPos')),
+        'a/R*': aavso_result_entry(planet_dict['aRs'], planet_dict['aRsUnc'],
+                                 uncertainty_lower=planet_dict.get('aRsUncNeg'), uncertainty_upper=planet_dict.get('aRsUncPos')),
+        'inc': aavso_result_entry(
+            planet_dict['inc'], planet_dict['incUnc'], units="degrees",
+            uncertainty_lower=planet_dict.get('incUncNeg'), uncertainty_upper=planet_dict.get('incUncPos'),
+        ),
         'ecc': {
             'value': str(round_to_2(planet_dict['ecc'])),
             'uncertainty': None,

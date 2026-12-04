@@ -277,8 +277,10 @@ try:  # tools
         is_usable_apparent_magnitude,
         magnitude_text,
         normalized_magnitude_error,
+        parameter_uncertainty_sides,
         round_to_2,
         safe_output_filename,
+        TRANSIT_ERROR_FIELDS,
         user_input,
     )
 except ImportError: # package import
@@ -291,8 +293,10 @@ except ImportError: # package import
         is_usable_apparent_magnitude,
         magnitude_text,
         normalized_magnitude_error,
+        parameter_uncertainty_sides,
         round_to_2,
         safe_output_filename,
+        TRANSIT_ERROR_FIELDS,
         user_input,
     )
 try:  # simple version
@@ -764,34 +768,57 @@ def ensure_forced_inclination_bounds(prior, bounds, fixed_errors):
 
 def apply_pre_ultranest_geometry_information(
     prior, bounds, fixed_errors, assessment, reference_prior, force_fit_inclination=None,
+    partial_transit=False,
 ):
-    """Hold weak inclination at the supplied value, never at the noisy LM value."""
+    """Use the input inclination and uncertainty when geometry would have been fixed."""
     prior, bounds, fixed_errors = dict(prior), clone_lightcurve_bounds(bounds), dict(fixed_errors)
     forced = FORCE_FIT_INCLINATION if force_fit_inclination is None else should_force_fit_inclination(force_fit_inclination)
     if forced:
         ensure_forced_inclination_bounds(prior, bounds, fixed_errors)
         assessment['force_fit_inclination'] = True
-        return prior, bounds, fixed_errors
-    if not assessment.get('available') or assessment.get('meets_target') is not False:
-        return prior, bounds, fixed_errors
-    for key in ('inc', 'b'):
-        if key not in bounds:
-            continue
-        value = coerce_finite_transit_qc_scalar(reference_prior.get(key, np.nan))
-        if not np.isfinite(value):
-            assessment['note'] += f' No supplied {key} value is available; it remains free.'
-            log_info(assessment['note'], warn=True)
-            continue
-        prior[key] = value
-        bounds.pop(key)
-        fixed_errors[key] = partial_transit_geometry_prior_assumption_fixed_error(key, prior, reference_prior)
-        assessment['fixed_parameters'] = list(dict.fromkeys(assessment.get('fixed_parameters', []) + [key]))
-        assessment['fixed_values'] = {**assessment.get('fixed_values', {}), key: value}
-        log_info(f"Pre-UltraNest geometry decision: fixed {key}={value} at the supplied value; "
-                 "remaining fitted uncertainties are conditional on this geometry.")
-    if assessment.get('fixed_parameters'):
-        assessment['conditional_on_supplied_geometry'] = True
-    return prior, bounds, fixed_errors
+        return prior, bounds, fixed_errors, None
+    weak_geometry = assessment.get('available') and assessment.get('meets_target') is False
+    if not (weak_geometry or partial_transit) or 'inc' not in bounds:
+        return prior, bounds, fixed_errors, None
+    ensure_forced_inclination_bounds(prior, bounds, fixed_errors)
+    distribution = gaussian_inclination_prior(reference_prior)
+    if distribution:
+        decision = f"Sampling inclination with the input Gaussian prior ({inclination_prior_label(distribution)})."
+    else:
+        decision = 'No usable input inclination and uncertainty for this fit.'
+    if 'inclination_prior_decision' not in assessment:
+        assessment['inclination_prior_decision'] = decision
+        assessment['inclination_prior'] = distribution
+        log_info(f"Pre-UltraNest geometry decision: {decision}", warn=distribution is None)
+    return prior, bounds, fixed_errors, distribution
+
+
+TRANSIT_ERROR_KEYS = tuple(uncertainty + side for uncertainty, _ in TRANSIT_ERROR_FIELDS.values()
+                           for side in ('Neg', 'Pos'))
+
+
+def gaussian_inclination_prior(values):
+    if not isinstance(values, dict):
+        return None
+    mean = coerce_finite_transit_qc_scalar(values.get('inc'))
+    if not 0 <= mean <= 180:
+        return None
+    folded = min(mean, 180 - mean)
+    sides = parameter_uncertainty_sides(values, 'incUnc')
+    if sides is not None:
+        lower, upper = sides if mean <= 90 else sides[::-1]
+        return {'mean': folded, 'sigma_lower': lower, 'sigma_upper': upper}
+    sigma = coerce_finite_transit_qc_scalar(values.get('inc_unc', values.get('incUnc')))
+    if sigma > 0:
+        return {'mean': folded, 'sigma': sigma}
+    return None
+
+
+def inclination_prior_label(distribution):
+    mean = distribution['mean']
+    if 'sigma' in distribution:
+        return f"{mean:.6g} ± {distribution['sigma']:.6g} deg"
+    return f"{mean:.6g} +{distribution['sigma_upper']:.6g}/-{distribution['sigma_lower']:.6g} deg"
 
 
 def annotate_final_fit_prefit_refinement(
@@ -2086,6 +2113,8 @@ def fit_transit_qc_expected_context(fit):
         'expected_rprs_unc': coerce_finite_transit_qc_scalar(
             getattr(fit, 'transit_qc_expected_rprs_unc', np.nan)
         ),
+        'expected_tmid_unc_sides': getattr(fit, 'transit_qc_expected_tmid_unc_sides', None),
+        'expected_rprs_unc_sides': getattr(fit, 'transit_qc_expected_rprs_unc_sides', None),
         'use_deviation_from_expected_transit_in_qc': should_use_deviation_from_expected_transit_in_qc(
             getattr(
                 fit,
@@ -2120,6 +2149,10 @@ def annotate_transit_qc_expected_values(fit, planet_dict):
 
     fit.transit_qc_expected_tmid = expected_tmid
     fit.transit_qc_expected_tmid_unc = expected_tmid_unc
+    fit.transit_qc_expected_tmid_unc_sides = getattr(fit, 'initial_tmid_search_uncertainty_sides', None)
+    if fit.transit_qc_expected_tmid_unc_sides is None:
+        fit.transit_qc_expected_tmid_unc_sides = parameter_uncertainty_sides(planet_dict, 'midTUnc')
+    fit.transit_qc_expected_rprs_unc_sides = parameter_uncertainty_sides(planet_dict, 'rprsUnc')
     fit.transit_qc_expected_rprs = coerce_finite_transit_qc_scalar(
         planet_dict.get('rprs', np.nan)
     )
@@ -2163,8 +2196,10 @@ def copy_transit_qc_expected_values(source_fit, target_fit):
     for attr in (
         'transit_qc_expected_tmid',
         'transit_qc_expected_tmid_unc',
+        'transit_qc_expected_tmid_unc_sides',
         'transit_qc_expected_rprs',
         'transit_qc_expected_rprs_unc',
+        'transit_qc_expected_rprs_unc_sides',
         'transit_qc_use_deviation_from_expected_transit_in_qc',
         'transit_qc_deviation_sigma_threshold',
     ):
@@ -2215,12 +2250,18 @@ def evaluate_transit_qc_expected_value_deviation(fit, sigma_threshold, enabled=T
     summary['expected_tmid'] = expected.get('expected_tmid', np.nan)
     summary['expected_tmid_unc'] = expected.get('expected_tmid_unc', np.nan)
     summary['fitted_tmid'] = parameters.get('tmid', np.nan)
+    sides = expected.get('expected_tmid_unc_sides')
+    if sides is not None:
+        summary['expected_tmid_unc'] = sides[int(summary['fitted_tmid'] >= summary['expected_tmid'])]
     if not enabled:
         return summary
 
     expected_rprs = expected.get('expected_rprs', np.nan)
     expected_rprs_unc = expected.get('expected_rprs_unc', np.nan)
     fitted_rprs = parameters.get('rprs', np.nan)
+    sides = expected.get('expected_rprs_unc_sides')
+    if sides is not None:
+        expected_rprs_unc = sides[int(fitted_rprs >= expected_rprs)]
     errors = getattr(fit, 'errors', {}) or {}
     fitted_rprs_model_unc = errors.get('rprs', np.nan)
     empirical_uncertainty = getattr(fit, 'empirical_transit_uncertainty', None)
@@ -3829,6 +3870,7 @@ def build_comparison_candidate_transit_prior(p_dict, ld):
         'per': p_dict['pPer'],
         'inc': p_dict['inc'],
         'inc_unc': p_dict.get('incUnc'),
+        **{key: p_dict[key] for key in TRANSIT_ERROR_KEYS if key in p_dict},
         'u0': ld[0], 'u1': ld[1], 'u2': ld[2], 'u3': ld[3],
         'ecc': p_dict['ecc'],
         'omega': p_dict['omega'],
@@ -3850,6 +3892,7 @@ def build_search_restriction_prior_from_planet_dict(p_dict):
         'ars_unc': p_dict.get('aRsUnc'),
         'inc': p_dict.get('inc'),
         'inc_unc': p_dict.get('incUnc'),
+        **{key: p_dict[key] for key in TRANSIT_ERROR_KEYS if key in p_dict},
     }
 
 
@@ -4703,12 +4746,14 @@ def estimate_fixed_airmass_coefficient_error(flux_values, flux_errors, airmass):
     return float(relative_error / airmass_span_value)
 
 
-def partial_transit_geometry_prior_assumption_note(mode, assessment, sampled_parameters, force_fit_inclination=False):
+def partial_transit_geometry_prior_assumption_note(
+    mode, assessment, sampled_parameters, force_fit_inclination=False, fit_geometry=False,
+):
     observed_segment = assessment.get('observed_segment') or 'partial transit'
     pre_points = int(assessment.get('pre_ingress_points', 0) or 0)
     post_points = int(assessment.get('post_egress_points', 0) or 0)
     sampled_text = ", ".join(sampled_parameters) if sampled_parameters else "no free parameters"
-    fixed_shape = "Rp/R*, a/Rs" if force_fit_inclination else "Rp/R*, a/Rs, and inclination/impact parameter"
+    fixed_shape = "Rp/R*, a/Rs" if force_fit_inclination or fit_geometry else "Rp/R*, a/Rs, and inclination/impact parameter"
     force_note = (
         " Inclination/impact parameter remains free because force_fit_inclination=true."
         if force_fit_inclination else ""
@@ -4749,6 +4794,7 @@ def apply_partial_transit_geometry_prior_assumption(
     fixed_parameter_errors=None,
     search_restriction_prior=None,
     force_fit_inclination=None,
+    keep_geometry_free=False,
 ):
     forced = FORCE_FIT_INCLINATION if force_fit_inclination is None else should_force_fit_inclination(force_fit_inclination)
     mode = partial_transit_geometry_prior_assumption_mode(assessment)
@@ -4759,7 +4805,7 @@ def apply_partial_transit_geometry_prior_assumption(
         if isinstance(fixed_parameter_errors, dict)
         else {}
     )
-    if forced:
+    if forced or (keep_geometry_free and mode is not None):
         ensure_forced_inclination_bounds(local_prior, local_bounds, local_fixed_errors)
     payload = {
         'applied': False,
@@ -4774,7 +4820,7 @@ def apply_partial_transit_geometry_prior_assumption(
 
     fixed_parameters = []
     for key in ('rprs', 'ars', 'inc', 'b'):
-        if forced and key in ('inc', 'b'):
+        if (forced or keep_geometry_free) and key in ('inc', 'b'):
             continue
         if key in local_bounds:
             local_bounds.pop(key, None)
@@ -4810,7 +4856,7 @@ def apply_partial_transit_geometry_prior_assumption(
     sampled_parameters = list(local_bounds.keys())
     payload.update({
         'applied': True,
-        'mode': 'tmid_and_inclination' if forced and mode == 'tmid_only' else mode,
+        'mode': 'tmid_and_inclination' if (forced or keep_geometry_free) and mode == 'tmid_only' else mode,
         'fixed_parameters': sorted(set(fixed_parameters)),
         'sampled_parameters': sampled_parameters,
     })
@@ -4819,6 +4865,7 @@ def apply_partial_transit_geometry_prior_assumption(
         assessment,
         sampled_parameters,
         force_fit_inclination=forced,
+        fit_geometry=keep_geometry_free,
     )
     return local_prior, local_bounds, local_fixed_errors, payload
 
@@ -4955,6 +5002,7 @@ def build_comparison_candidate_preflight(times, jd_times, airmass, ld, p_dict, t
             p_dict.get('pPerUnc', 0.0),
             expected_duration=expected_duration,
             sigma_multiplier=35.0,
+            planet_uncertainties=p_dict,
         )
         prior['tmid'] = tmid_search_summary['tmid']
         lower, upper = tmid_search_summary['bounds']
@@ -5372,6 +5420,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
         p_dict['pPerUnc'],
         expected_duration=expected_duration,
         sigma_multiplier=35.0,
+        planet_uncertainties=p_dict,
     )
     prior['tmid'] = tmid_search_summary['tmid']
     prior['tmid_unc'] = tmid_search_summary['uncertainty']
@@ -6109,7 +6158,9 @@ def refit_selected_fast_comparison_on_full_lightcurve(
                     half_width = max(float(tmid_unc) * 3.0, np.finfo(float).eps)
                 except (TypeError, ValueError):
                     half_width = 0.01
-                bounds[key] = [float(tmid) - half_width, float(tmid) + half_width]
+                sides = parameter_uncertainty_sides(p_dict, 'midTUnc')
+                low, high = (3. * sides[0], 3. * sides[1]) if sides is not None else (half_width, half_width)
+                bounds[key] = [float(tmid) - low, float(tmid) + high]
             elif key == 'ars':
                 bounds[key] = build_initial_ars_bounds(
                     prior.get('ars', p_dict.get('aRs')),
@@ -7549,6 +7600,12 @@ def configured_prior_centered_bounds_for_key(key, prior):
     if key == 'ars':
         if not ARS_RANGE_RESTRICTION_ENABLED:
             return None
+        sides = parameter_uncertainty_sides(prior, 'aRsUnc')
+        ars = coerce_finite_transit_qc_scalar(prior.get('ars'))
+        if sides is not None and ars > ARS_SEARCH_BOUND_MIN:
+            minimum = ars * ars_range_restriction_percentage_for_prior(prior) / 100.
+            lower, upper = [max(minimum, INITIAL_ARS_BOUND_SIGMA_MULTIPLIER * side) for side in sides]
+            return [max(ARS_SEARCH_BOUND_MIN, ars - lower), ars + upper]
         return prior_centered_parameter_bounds(
             prior.get('ars'),
             ars_initial_range_percentage_for_prior(prior),
@@ -7671,23 +7728,20 @@ def build_initial_ars_bounds(
     )
     restriction_prior['ars'] = ars
     restriction_prior['ars_unc'] = ars_unc
+    sides = parameter_uncertainty_sides(restriction_prior, 'aRsUnc')
 
-    if np.isfinite(ars_unc) and ars_unc > 0:
-        half_width = float(max(ARS_SEARCH_BOUND_MIN, sigma_multiplier * ars_unc))
+    if sides is not None:
+        half_widths = [max(ARS_SEARCH_BOUND_MIN, sigma_multiplier * side) for side in sides]
+    elif np.isfinite(ars_unc) and ars_unc > 0:
+        half_widths = [max(ARS_SEARCH_BOUND_MIN, sigma_multiplier * ars_unc)] * 2
     else:
-        half_width = float(max(ARS_SEARCH_BOUND_MIN, fallback_relative_half_width * ars))
+        half_widths = [max(ARS_SEARCH_BOUND_MIN, fallback_relative_half_width * ars)] * 2
     if ARS_RANGE_RESTRICTION_ENABLED:
-        minimum_initial_half_width = (
-            ars * ars_initial_range_percentage_for_prior(
-                restriction_prior,
-                sigma_multiplier=sigma_multiplier,
-                fallback_relative_half_width=fallback_relative_half_width,
-            ) / 100.0
-        )
-        half_width = float(max(half_width, minimum_initial_half_width))
+        minimum_initial_half_width = ars * ars_range_restriction_percentage_for_prior(restriction_prior) / 100.
+        half_widths = [max(width, minimum_initial_half_width) for width in half_widths]
 
-    lower_bound = max(float(ARS_SEARCH_BOUND_MIN), float(ars - half_width))
-    upper_bound = float(ars + half_width)
+    lower_bound = max(float(ARS_SEARCH_BOUND_MIN), float(ars - half_widths[0]))
+    upper_bound = float(ars + half_widths[1])
     if not np.isfinite(upper_bound) or upper_bound <= lower_bound:
         upper_bound = float(lower_bound + max(np.finfo(float).eps, ARS_SEARCH_BOUND_MIN))
 
@@ -8512,7 +8566,7 @@ def prepare_ultranest_bounds_with_lm_boundary_scout(
             else:
                 decision = (
                     'Inclination/impact parameter remains free.' if geometry['meets_target'] else
-                    'Use the supplied inclination/impact parameter; remaining fitted uncertainties are conditional on it.'
+                    'The nested fit can use the input inclination and its uncertainty.'
                 )
             geometry['note'] = (
                 f"LM ingress/egress precision estimate: {precision_text} (target <= {target:.0%}); "
@@ -8997,12 +9051,14 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
                 fixed_parameter_errors=effective_fixed_parameter_errors,
                 search_restriction_prior=restriction_reference_prior,
                 force_fit_inclination=forced,
+                keep_geometry_free='inc' in local_bounds or 'b' in local_bounds,
             )
         )
-        local_prior, local_bounds, effective_fixed_parameter_errors = apply_pre_ultranest_geometry_information(
+        local_prior, local_bounds, effective_fixed_parameter_errors, inclination_prior = apply_pre_ultranest_geometry_information(
             local_prior, local_bounds, effective_fixed_parameter_errors,
             lm_boundary_scout.get('geometry_information', {}), geometry_reference_prior,
             force_fit_inclination=forced,
+            partial_transit=prior_assumption['applied'],
         )
         effective_fixed_flux_baseline = (
             fixed_flux_baseline
@@ -9022,6 +9078,8 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
         add_exposure_times_to_lc_fitter_kwargs(fit_kwargs, exposure_times_seconds)
         if isinstance(duration_prior, dict) and duration_prior.get('applied'):
             fit_kwargs['duration_prior'] = duration_prior
+        if inclination_prior:
+            fit_kwargs['inclination_prior'] = inclination_prior
         if keep_ultranest_sampler and callable_accepts_keyword(lc_fitter, 'keep_ultranest_sampler'):
             fit_kwargs['keep_ultranest_sampler'] = True
         if baseline_fit_mask is not None and callable_accepts_keyword(lc_fitter, 'baseline_fit_mask'):
@@ -9049,7 +9107,7 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
             local_bounds,
             **fit_kwargs,
         )
-        annotate_duration_prior(fit, duration_prior)
+        annotate_duration_prior(fit, getattr(fit, 'duration_prior', duration_prior))
         annotate_partial_transit_geometry_prior_assumption(fit, prior_assumption)
         fit.force_fit_inclination = forced
         record_ultranest_fit(fit)
@@ -9069,6 +9127,7 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
             fixed_parameter_errors=base_fixed_parameter_errors,
             search_restriction_prior=restriction_reference_prior,
             force_fit_inclination=forced,
+            keep_geometry_free='inc' in current_bounds or 'b' in current_bounds,
         )
     )
     current_prior = clamp_retry_priors_to_bounds(current_prior, current_bounds)
@@ -9101,11 +9160,6 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
             run_geometry_diagnostics=True,
             published_geometry=geometry_reference_prior,
         )
-    )
-    current_prior, current_bounds, base_fixed_parameter_errors = apply_pre_ultranest_geometry_information(
-        current_prior, current_bounds, base_fixed_parameter_errors,
-        lm_boundary_scout.get('geometry_information', {}), geometry_reference_prior,
-        force_fit_inclination=forced,
     )
     retry_histories = {config['key']: [] for config in retry_configs}
     retry_notes = {config['key']: None for config in retry_configs}
@@ -9371,6 +9425,9 @@ def run_nested_lightcurve_fit_with_rprs_posterior_retry(
             expected_rprs = float(expected_context.get('expected_rprs', np.nan))
             expected_rprs_unc = float(expected_context.get('expected_rprs_unc', np.nan))
             fitted_rprs = float((getattr(fit, 'parameters', {}) or {}).get('rprs', np.nan))
+            sides = expected_context.get('expected_rprs_unc_sides')
+            if sides is not None:
+                expected_rprs_unc = sides[int(fitted_rprs >= expected_rprs)]
             fitted_rprs_unc = float((getattr(fit, 'errors', {}) or {}).get('rprs', np.nan))
             combined_unc = np.sqrt(
                 (fitted_rprs_unc if np.isfinite(fitted_rprs_unc) else 0.0) ** 2
@@ -12348,6 +12405,10 @@ def _cached_single_transit_duration_prior(
     rprs_unc,
     ars_unc,
     inc_unc,
+    period_sides,
+    rprs_sides,
+    ars_sides,
+    inc_sides,
 ):
     prior = {
         'per': _duration_prior_scalar_from_cache(period),
@@ -12382,25 +12443,23 @@ def _cached_single_transit_duration_prior(
     sample_count = 0
     source = "fallback relative width"
 
-    if any(
-        value is not None and value > 0
-        for value in (period_unc, rprs_unc, ars_unc, inc_unc)
-    ):
+    uncertainties = ((period_unc, period_sides), (rprs_unc, rprs_sides),
+                     (ars_unc, ars_sides), (inc_unc, inc_sides))
+    if any(sides is not None or sigma > 0 for sigma, sides in uncertainties):
         rng = np.random.default_rng(0)
         sample_draw_count = int(max(DURATION_PRIOR_MONTE_CARLO_SAMPLES, 1))
-        period_draws = np.full(sample_draw_count, prior['per'], dtype=float)
-        rprs_draws = np.full(sample_draw_count, prior['rprs'], dtype=float)
-        ars_draws = np.full(sample_draw_count, prior['ars'], dtype=float)
-        inc_draws = np.full(sample_draw_count, prior['inc'], dtype=float)
+        def draw(center, sigma, sides):
+            if sides is not None:
+                z = rng.standard_normal(sample_draw_count)
+                return center + z * np.where(z < 0, sides[0], sides[1])
+            if sigma > 0:
+                return rng.normal(center, sigma, sample_draw_count)
+            return np.full(sample_draw_count, center, dtype=float)
 
-        if period_unc is not None and period_unc > 0:
-            period_draws = rng.normal(prior['per'], period_unc, sample_draw_count)
-        if rprs_unc is not None and rprs_unc > 0:
-            rprs_draws = rng.normal(prior['rprs'], rprs_unc, sample_draw_count)
-        if ars_unc is not None and ars_unc > 0:
-            ars_draws = rng.normal(prior['ars'], ars_unc, sample_draw_count)
-        if inc_unc is not None and inc_unc > 0:
-            inc_draws = rng.normal(prior['inc'], inc_unc, sample_draw_count)
+        period_draws, rprs_draws, ars_draws, inc_draws = (
+            draw(prior[key], sigma, sides)
+            for key, (sigma, sides) in zip(('per', 'rprs', 'ars', 'inc'), uncertainties)
+        )
 
         inc_draws = np.clip(inc_draws, 1e-6, 89.999999)
         durations = np.full(sample_draw_count, np.nan, dtype=float)
@@ -12472,6 +12531,7 @@ def build_single_transit_duration_prior(planet_dict):
             _cacheable_duration_prior_scalar(planet_dict.get('rprsUnc', np.nan)),
             _cacheable_duration_prior_scalar(planet_dict.get('aRsUnc', np.nan)),
             _cacheable_duration_prior_scalar(planet_dict.get('incUnc', np.nan)),
+            *(parameter_uncertainty_sides(planet_dict, key) for key in ('pPerUnc', 'rprsUnc', 'aRsUnc', 'incUnc')),
         )
     )
 
@@ -12484,6 +12544,7 @@ def estimate_ephemeris_tmid_and_bounds(
     per_unc,
     expected_duration=np.nan,
     sigma_multiplier=25.0,
+    planet_uncertainties=None,
 ):
     summary = {
         'method': 'ephemeris',
@@ -12531,15 +12592,19 @@ def estimate_ephemeris_tmid_and_bounds(
     # transit model then fits perfectly at the wrong epoch. See issue #1387.
     cycle_index = float(np.round(np.median(phases)))
     tmid = float(prior_tmid + cycle_index * period)
-    propagated_uncertainty = np.sqrt(midt_unc ** 2 + (cycle_index * per_unc) ** 2)
+    metadata = planet_uncertainties or {}
+    epoch_sides = parameter_uncertainty_sides(metadata, 'midTUnc') or (midt_unc, midt_unc)
+    period_sides = parameter_uncertainty_sides(metadata, 'pPerUnc') or (per_unc, per_unc)
+    if cycle_index < 0:
+        period_sides = period_sides[::-1]
+    propagated_uncertainties = np.hypot(epoch_sides, cycle_index * np.asarray(period_sides))
+    propagated_uncertainty = float(np.max(propagated_uncertainties))
 
-    propagated_half_width = sigma_multiplier * propagated_uncertainty
+    propagated_half_widths = sigma_multiplier * propagated_uncertainties
     max_half_width = 0.25 * period
-    if not np.isfinite(propagated_half_width) or propagated_half_width < 0:
-        half_width = max_half_width
-        propagated_half_width = np.nan
-    else:
-        half_width = min(float(propagated_half_width), max_half_width)
+    valid_widths = np.isfinite(propagated_half_widths) & (propagated_half_widths >= 0)
+    half_widths = np.where(valid_widths, np.minimum(propagated_half_widths, max_half_width), max_half_width)
+    propagated_half_width = float(np.max(propagated_half_widths)) if np.all(valid_widths) else np.nan
 
     cadence = np.nan
     if valid_times.size > 1:
@@ -12569,23 +12634,24 @@ def estimate_ephemeris_tmid_and_bounds(
             EPHEMERIS_BRACKETED_TMID_HALF_WIDTH_DURATION_MULTIPLIER * float(expected_duration),
             cadence_floor,
         )
-        if bracketed and np.isfinite(duration_cap) and duration_cap > 0 and duration_cap < half_width:
-            half_width = float(duration_cap)
-            summary['duration_capped'] = True
-    if half_width == 0 and minimum_half_width == 0:
-        half_width = max_half_width
-    original_half_width = half_width
-    half_width = float(min(max(half_width, minimum_half_width), max_half_width))
-    lower, upper = float(tmid - half_width), float(tmid + half_width)
+        if bracketed and np.isfinite(duration_cap) and duration_cap > 0:
+            summary['duration_capped'] = bool(np.any(half_widths > duration_cap))
+            half_widths = np.minimum(half_widths, duration_cap)
+    if minimum_half_width == 0:
+        half_widths = np.where(half_widths == 0, max_half_width, half_widths)
+    bounded_widths = np.minimum(np.maximum(half_widths, minimum_half_width), max_half_width)
+    lower, upper = float(tmid - bounded_widths[0]), float(tmid + bounded_widths[1])
     summary['minimum_half_width'] = min(minimum_half_width, max_half_width)
-    summary['duration_cadence_widened'] = bool(half_width > original_half_width)
+    summary['duration_cadence_widened'] = bool(np.any(bounded_widths > half_widths))
     summary.update({
         'tmid': tmid,
         'uncertainty': propagated_uncertainty,
         'bounds': [lower, upper],
         'cycle_index': cycle_index,
         'propagated_half_width': propagated_half_width,
-        'half_width': half_width,
+        'half_width': float(np.max(bounded_widths)),
+        'uncertainty_sides': [float(width) for width in propagated_uncertainties],
+        'half_width_sides': [float(width) for width in bounded_widths],
         'applied': summary['duration_capped'] or summary['duration_cadence_widened'],
     })
     if summary['duration_cadence_widened']:
@@ -12769,6 +12835,7 @@ def annotate_lightcurve_tmid_search(fit, summary):
     fit.initial_tmid_search_applied = bool(summary.get('applied'))
     fit.initial_tmid_search_tmid = summary.get('tmid')
     fit.initial_tmid_search_uncertainty = summary.get('uncertainty')
+    fit.initial_tmid_search_uncertainty_sides = summary.get('uncertainty_sides')
     fit.initial_tmid_search_bounds = summary.get('bounds')
     fit.initial_tmid_search_duration = summary.get('duration')
     fit.initial_tmid_search_depth = summary.get('depth')
@@ -13346,6 +13413,7 @@ def build_ephemeris_tmid_search_summary_for_coverage(
         per_unc,
         expected_duration=expected_duration,
         sigma_multiplier=sigma_multiplier,
+        planet_uncertainties=planet_dict,
     )
 
 
@@ -15942,7 +16010,7 @@ def check_parameters(init_parameters, parameters):
     uncert = 1 / 36
 
     for key, value in parameters.items():
-        if is_ephemeris_metadata_key(key):
+        if key in TRANSIT_ERROR_KEYS or is_ephemeris_metadata_key(key):
             continue
         if key in ['ra', 'dec'] and init_parameters[key]:
             if not parameters[key] - uncert <= init_parameters[key] <= parameters[key] + uncert:
@@ -16033,6 +16101,11 @@ def resolve_required_transit_ephemeris(planet_dict, archive_planet_dict=None, ar
             )
 
             uncertainty_key = field['uncertainty_key']
+            for suffix in ('Neg', 'Pos'):
+                side_key = uncertainty_key + suffix
+                resolved.pop(side_key, None)
+                if side_key in archive_planet_dict:
+                    resolved[side_key] = archive_planet_dict[side_key]
             if _positive_finite_ephemeris_value(resolved.get(uncertainty_key)) is None:
                 archive_uncertainty = _positive_finite_ephemeris_value(
                     archive_planet_dict.get(uncertainty_key)
@@ -16075,7 +16148,7 @@ def resolve_required_transit_ephemeris(planet_dict, archive_planet_dict=None, ar
 def repair_missing_planetary_numeric_values(parameters):
     """Retain the existing numeric repairs without changing timing metadata."""
     for key in parameters:
-        if is_ephemeris_metadata_key(key):
+        if key in TRANSIT_ERROR_KEYS or is_ephemeris_metadata_key(key):
             continue
         if key == 'rprs' and (parameters[key] == 0 or np.isnan(parameters[key])):
             log_info(f"Error: {key} value is 0 or NaN. Please use a non-zero value in inits.json", error=True)
@@ -16173,7 +16246,7 @@ def get_planetary_parameters(candplanetbool, userpdict, pdict=None, autofilled_k
                  "set (or set to null) in your initialization file. ***")
 
         for i, key in enumerate(tuple(userpdict)):
-            if key in ('ra', 'dec') or is_ephemeris_metadata_key(key):
+            if key in ('ra', 'dec', *TRANSIT_ERROR_KEYS) or is_ephemeris_metadata_key(key):
                 continue
             if key in ('pName', 'sName'):
                 userpdict[key] = pdict[key]
@@ -16213,7 +16286,7 @@ def get_planetary_parameters(candplanetbool, userpdict, pdict=None, autofilled_k
     # Exoplanet not confirmed in NASA Exoplanet Archive
     else:
         for i, key in enumerate(tuple(userpdict)):
-            if key in ('ra', 'dec') or is_ephemeris_metadata_key(key):
+            if key in ('ra', 'dec', *TRANSIT_ERROR_KEYS) or is_ephemeris_metadata_key(key):
                 continue
             if key in autofilled_keys:
                 continue
@@ -16232,6 +16305,23 @@ def get_planetary_parameters(candplanetbool, userpdict, pdict=None, autofilled_k
                 else:
                     userpdict[key] = user_input(f"Enter the {planet_params[i]}: ", type_=float)
     return userpdict
+
+
+def preserve_selected_transit_errors(planet, input_planet, archive_planet):
+    """Carry the selected solution's error bars through legacy parameter negotiation."""
+    for key, (uncertainty_key, _) in TRANSIT_ERROR_FIELDS.items():
+        selection = (key, uncertainty_key)
+        selected = tuple(coerce_finite_transit_qc_scalar(planet.get(item)) for item in selection)
+        side_keys = (uncertainty_key + 'Neg', uncertainty_key + 'Pos')
+        for side_key in side_keys:
+            planet.pop(side_key, None)
+        for source in (input_planet, archive_planet):
+            if source is None:
+                continue
+            source_selection = tuple(coerce_finite_transit_qc_scalar(source.get(item)) for item in selection)
+            if source_selection == selected and any(source.get(item) is not None for item in side_keys):
+                planet.update({item: source[item] for item in side_keys if item in source})
+                break
 
 
 # Conversion of Right Ascension and Declination: hours -> degrees
@@ -26771,6 +26861,7 @@ def fit_lightcurve(times, tFlux, cFlux, airmass, ld, pDict, jd_times=None,
         pDict['pPerUnc'],
         expected_duration=expected_duration,
         sigma_multiplier=25.0,
+        planet_uncertainties=pDict,
     )
     prior['tmid'] = tmid_search_summary['tmid']
     lower, upper = tmid_search_summary['bounds']
@@ -37132,6 +37223,7 @@ def _main_impl():
             candidate_autofilled_keys = populate_missing_candidate_parameters(
                 userpDict, exotic_infoDict, non_interactive_run=args.non_interactive_run,
             )
+        input_planet = dict(userpDict)
 
         if file_cmd_opt == 2:
             # -nea combined with -ov: the override wins the data choice above
@@ -37201,6 +37293,9 @@ def _main_impl():
             pDict = get_planetary_parameters(
                 CandidatePlanetBool, userpDict, pdict=pDict, autofilled_keys=candidate_autofilled_keys,
             )
+
+        if not (args.nasaexoarch and not args.override and file_cmd_opt == 2):
+            preserve_selected_transit_errors(pDict, input_planet, None if args.override else archive_planet_dict)
 
         def lookup_archive_ephemeris():
             lookup_name = (
@@ -41643,6 +41738,7 @@ def _main_impl():
             pDict['pPerUnc'],
             expected_duration=expected_duration,
             sigma_multiplier=35.0,
+            planet_uncertainties=pDict,
         )
         prior['tmid'] = ephemeris_tmid_search_summary['tmid']
         lower, upper = ephemeris_tmid_search_summary['bounds']

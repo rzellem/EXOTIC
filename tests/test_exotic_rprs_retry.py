@@ -2478,7 +2478,7 @@ def test_partial_coverage_suppresses_open_geometry_posterior_retries(monkeypatch
     assert "one-sided/LOW" in fit.b_posterior_refit_note
 
 
-def test_one_sided_partial_coverage_fixes_geometry_and_samples_tmid_only(monkeypatch):
+def test_one_sided_partial_coverage_keeps_inclination_free_with_tmid(monkeypatch):
     import exotic.exotic as exotic_module
 
     captured = {}
@@ -2555,15 +2555,15 @@ def test_one_sided_partial_coverage_fixes_geometry_and_samples_tmid_only(monkeyp
         search_restriction_prior={"rprs_unc": 0.002, "ars_unc": 0.3, "inc_unc": 0.4},
     )
 
-    assert list(captured["bounds"]) == ["tmid"]
+    assert set(captured["bounds"]) == {"tmid", "inc"}
     assert captured["fixed_flux_baseline"] is False
     assert captured["fixed_parameter_errors"]["rprs"] == pytest.approx(0.002)
     assert captured["fixed_parameter_errors"]["ars"] == pytest.approx(0.3)
-    assert captured["fixed_parameter_errors"]["inc"] == pytest.approx(0.4)
+    assert "inc" not in captured["fixed_parameter_errors"]
     assert captured["fixed_parameter_errors"]["a2"] == pytest.approx(0.025)
     assert fit.partial_transit_geometry_prior_assumption_applied is True
-    assert fit.partial_transit_geometry_prior_assumption_mode == "tmid_only"
-    assert fit.partial_transit_geometry_prior_assumption_sampled_parameters == ["tmid"]
+    assert fit.partial_transit_geometry_prior_assumption_mode == "tmid_and_inclination"
+    assert set(fit.partial_transit_geometry_prior_assumption_sampled_parameters) == {"tmid", "inc"}
 
 
 def test_no_oot_partial_coverage_keeps_baseline_airmass_in_ultranest(monkeypatch):
@@ -2644,15 +2644,14 @@ def test_no_oot_partial_coverage_keeps_baseline_airmass_in_ultranest(monkeypatch
 
     assert "rprs" not in captured["bounds"]
     assert "ars" not in captured["bounds"]
-    assert "inc" not in captured["bounds"]
-    assert set(captured["bounds"]) == {"tmid", "a0", "a2"}
+    assert set(captured["bounds"]) == {"tmid", "inc", "a0", "a2"}
     assert captured["fixed_flux_baseline"] is False
     assert captured["fixed_parameter_errors"]["rprs"] == pytest.approx(0.002)
     assert captured["fixed_parameter_errors"]["ars"] == pytest.approx(0.3)
-    assert captured["fixed_parameter_errors"]["inc"] == pytest.approx(0.4)
+    assert "inc" not in captured["fixed_parameter_errors"]
     assert fit.partial_transit_geometry_prior_assumption_applied is True
     assert fit.partial_transit_geometry_prior_assumption_mode == "tmid_baseline_airmass"
-    assert set(fit.partial_transit_geometry_prior_assumption_sampled_parameters) == {"tmid", "a0", "a2"}
+    assert set(fit.partial_transit_geometry_prior_assumption_sampled_parameters) == {"tmid", "inc", "a0", "a2"}
 
 
 def test_impact_parameter_posterior_retry_expands_inclination_bounds(monkeypatch):

@@ -41,6 +41,10 @@ import lmfit as lm
 import logging
 import matplotlib.pyplot as plt
 import numpy as np
+try:
+    from ..utils import positive_uncertainty_pair
+except ImportError:
+    from utils import positive_uncertainty_pair
 import os
 from html.parser import HTMLParser
 from pathlib import Path
@@ -307,6 +311,14 @@ def _install_ldtk_http_fallback():
 _install_ldtk_http_fallback()
 
 
+def _stellar_profile_input(center, lower, upper, count, scale=1.):
+    sides = positive_uncertainty_pair(lower, upper)
+    if sides is not None and sides[0] != sides[1]:
+        draws = np.random.standard_normal(count)
+        return center + scale * draws * np.where(draws < 0, sides[0], sides[1])
+    return center, scale * np.sqrt(abs(lower * upper))
+
+
 def createldgrid(minmu, maxmu, orbp,
                  ldmodel='nonlinear', phoenixmin=1e-1,
                  segmentation=int(10), verbose=False):
@@ -328,6 +340,10 @@ def createldgrid(minmu, maxmu, orbp,
     allel = None
     out = {}
     hybrid4_profiles = []
+    profile_count = 10_000
+    temperature = _stellar_profile_input(tstar, orbp['T*_lowerr'], orbp['T*_uperr'], profile_count)
+    gravity = _stellar_profile_input(loggstar, orbp['LOGG*_lowerr'], orbp['LOGG*_uperr'], profile_count)
+    metallicity = _stellar_profile_input(fehstar, orbp['FEH*_lowerr'], orbp['FEH*_uperr'], profile_count)
     avmu = [np.mean([mm, xm]) for mm, xm in zip(minmu, maxmu)]
     for i in np.arange(niter):
         loweri = i*segmentation
@@ -339,9 +355,8 @@ def createldgrid(minmu, maxmu, orbp,
         munmmax = 1e3*np.array(maxmu[loweri:upperi])
         filters = [ldtk.BoxcarFilter(str(mue), mun, mux)
                    for mue, mun, mux in zip(munm, munmmin, munmmax)]
-        sc = ldtk.LDPSetCreator(teff=(tstar, terr), logg=(loggstar, loggerr),
-                           z=(fehstar, feherr), filters=filters)
-        ps = sc.create_profiles(nsamples=int(1e4))
+        sc = ldtk.LDPSetCreator(teff=temperature, logg=gravity, z=metallicity, filters=filters)
+        ps = sc.create_profiles(nsamples=profile_count)
         itpfail = False
         for testprof in ps.profile_averages:
             if np.all(~np.isfinite(testprof)):
@@ -350,9 +365,10 @@ def createldgrid(minmu, maxmu, orbp,
         nfail = 1e0
         while itpfail:
             nfail *= 2
-            sc = ldtk.LDPSetCreator(teff=(tstar, nfail*terr), logg=(loggstar, loggerr),
-                               z=(fehstar, feherr), filters=filters)
-            ps = sc.create_profiles(nsamples=int(1e4))
+            widened_temperature = _stellar_profile_input(tstar, orbp['T*_lowerr'], orbp['T*_uperr'],
+                                                         profile_count, scale=nfail)
+            sc = ldtk.LDPSetCreator(teff=widened_temperature, logg=gravity, z=metallicity, filters=filters)
+            ps = sc.create_profiles(nsamples=profile_count)
             itpfail = False
             for testprof in ps.profile_averages:
                 if np.all(~np.isfinite(testprof)):

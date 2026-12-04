@@ -65,8 +65,6 @@ def test_partial_transit_samples_tmid_and_saves_triangle_with_scalar_covariance_
             times, flux, np.full(times.shape, uncertainty), np.ones(times.shape), prior,
             {
                 'tmid': [prior['tmid'] - 0.14, prior['tmid'] + 0.14],
-                'rprs': [0.7 * prior['rprs'], 1.3 * prior['rprs']],
-                'ars': [0.9 * prior['ars'], 1.1 * prior['ars']], 'inc': [84.0, 90.0],
             },
             fixed_flux_baseline=True,
             keep_ultranest_sampler=True,

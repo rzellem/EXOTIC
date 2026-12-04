@@ -48,6 +48,7 @@ try:
         format_aavso_exoplanet_name,
         format_value_and_uncertainty,
         format_value_with_uncertainty,
+        positive_uncertainty_pair,
         round_to_2,
         safe_output_filename,
     )
@@ -57,6 +58,7 @@ except ImportError:
         format_aavso_exoplanet_name,
         format_value_and_uncertainty,
         format_value_with_uncertainty,
+        positive_uncertainty_pair,
         round_to_2,
         safe_output_filename,
     )
@@ -424,6 +426,10 @@ def aavso_dicts(planet_dict, fit, i_dict, durs, ld0, ld1, ld2, ld3):
             'uncertainty': None
         }
     }
+    for label, column in (('inc', 'pl_orbincl'), ('Period', 'pl_orbper'), ('a/R*', 'pl_ratdor')):
+        sides = positive_uncertainty_pair(planet_dict.get(column + 'err2'), planet_dict.get(column + 'err1'))
+        if sides is not None:
+            priors[label].update(value=str(planet_dict[column]), uncertainty_lower=sides[0], uncertainty_upper=sides[1])
 
     filter_type = {
         'name': "I",

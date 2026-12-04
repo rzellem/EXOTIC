@@ -57,6 +57,10 @@ try:
     from ..timing import time_standard
 except ImportError:
     from timing import time_standard
+try:
+    from ..utils import positive_uncertainty_pair, TRANSIT_ERROR_FIELDS
+except ImportError:
+    from utils import positive_uncertainty_pair, TRANSIT_ERROR_FIELDS
 
 # constants
 AU = const.au # m
@@ -162,6 +166,8 @@ class NASAExoplanetArchive:
                 "Ratio of Distance to Stellar Radius (a/Rs) Uncertainty": self.pl_dict['aRsUnc'],
                 "Orbital Inclination (deg)": self.pl_dict['inc'],
                 "Orbital Inclination (deg) Uncertainty": self.pl_dict['incUnc'],
+                "Orbital Inclination (deg) (+) Uncertainty": self.pl_dict.get('incUncPos'),
+                "Orbital Inclination (deg) (-) Uncertainty": self.pl_dict.get('incUncNeg'),
                 "Orbital Eccentricity (0 if null)": self.pl_dict['ecc'],
                 "Argument of Periastron (deg)": self.pl_dict['omega'],
                 "Star Effective Temperature (K)": self.pl_dict['teff'],
@@ -177,6 +183,11 @@ class NASAExoplanetArchive:
                 "Star Proper Motion RA (mas/yr)": self.pl_dict['pm_ra'],
                 "Star Proper Motion DEC (mas/yr)": self.pl_dict['pm_dec']
             }
+            for key, label in TRANSIT_ERROR_FIELDS.values():
+                for suffix, sign in (('Neg', '-'), ('Pos', '+')):
+                    value = self.pl_dict.get(key + suffix)
+                    if value is not None:
+                        flabels[f'{label} ({sign}) Uncertainty'] = value
 
             return json.dumps(flabels, indent=4)
         else:
@@ -226,6 +237,23 @@ class NASAExoplanetArchive:
             return None
         return -abs(value)
 
+    @classmethod
+    def _cached_orbit_parameter(cls, params, value_key, uncertainty_key):
+        entry = params.get(value_key)
+        value, upper, lower = cls._extract_value_and_errors(entry)
+        uncertainty = params.get(uncertainty_key) or {}
+        if isinstance(uncertainty, dict):
+            if upper is None:
+                upper = uncertainty.get('errPlus')
+            if lower is None:
+                lower = uncertainty.get('errMinus')
+        limit = entry.get('limitFlag') if isinstance(entry, dict) else None
+        if limit is None and isinstance(uncertainty, dict):
+            limit = uncertainty.get('limitFlag')
+        if limit is None and positive_uncertainty_pair(lower, upper) is not None:
+            limit = 0  # Legacy cache supplies measured error bars without a flag.
+        return value, upper, lower, limit
+
     @staticmethod
     def _candidate_name_reason(name):
         if not isinstance(name, str):
@@ -267,8 +295,11 @@ class NASAExoplanetArchive:
         rprs, rprs_ep, rprs_em = self._extract_value_and_errors(params.get('rpOverRs'))
         ars, ars_ep, ars_em = self._extract_value_and_errors(params.get('aOverRs'))
         incl, incl_ep, incl_em = self._extract_value_and_errors(params.get('inclinationDeg'))
-        ecc, ecc_ep, ecc_em = self._extract_value_and_errors(params.get('eccentricity'))
-        omega, omega_ep, omega_em = self._extract_value_and_errors(params.get('argPeriastronDeg'))
+        ecc, ecc_ep, ecc_em, ecc_limit = self._cached_orbit_parameter(params, 'eccentricity', 'eccentricityUncertainty')
+        omega, omega_ep, omega_em, omega_limit = self._cached_orbit_parameter(
+            params, 'argPeriastronDeg', 'argPeriastronUncertaintyDeg',
+        )
+        depth, depth_ep, depth_em = self._extract_value_and_errors(params.get('transitDepth'))
         teff, teff_ep, teff_em = self._extract_value_and_errors(params.get('starTeffK'))
         feh, feh_ep, feh_em = self._extract_value_and_errors(params.get('starFeh'))
         logg, logg_ep, logg_em = self._extract_value_and_errors(params.get('starLogg'))
@@ -301,11 +332,11 @@ class NASAExoplanetArchive:
             'pl_orbeccen': ecc,
             'pl_orbeccenerr1': ecc_ep,
             'pl_orbeccenerr2': self._negative_error(ecc_em),
-            'pl_orbeccenlim': (params.get('eccentricity') or {}).get('limitFlag') if isinstance(params.get('eccentricity'), dict) else None,
+            'pl_orbeccenlim': ecc_limit,
             'pl_orblper': omega,
             'pl_orblpererr1': omega_ep,
             'pl_orblpererr2': self._negative_error(omega_em),
-            'pl_orblperlim': (params.get('argPeriastronDeg') or {}).get('limitFlag') if isinstance(params.get('argPeriastronDeg'), dict) else None,
+            'pl_orblperlim': omega_limit,
             'st_teff': teff,
             'st_tefferr1': teff_ep,
             'st_tefferr2': self._negative_error(teff_em),
@@ -319,6 +350,13 @@ class NASAExoplanetArchive:
             'sy_pmra': None,
             'sy_pmdec': None,
         }
+        if rprs is None and isinstance(params.get('transitDepth'), dict):
+            depth_units = params['transitDepth'].get('unit', 'percent')
+            scale = {'percent': 1., 'ppt': 0.1, 'fraction': 100.}.get(depth_units)
+            if scale is not None and depth is not None:
+                mapped_data.update(pl_trandep=depth * scale,
+                                   pl_trandeperr1=None if depth_ep is None else depth_ep * scale,
+                                   pl_trandeperr2=None if depth_em is None else depth_em * scale)
 
         self.planet = mapped_data['pl_name']
         self._get_params(mapped_data)
@@ -532,10 +570,24 @@ class NASAExoplanetArchive:
                 ddata = default.loc[default.pl_name == i]
                 edata = extra.loc[extra.pl_name == i]
 
+                paired_columns = set()
+                for column in ('pl_orbper', 'pl_tranmid', 'pl_ratror', 'pl_trandep', 'pl_ratdor',
+                               'pl_orbincl', 'pl_radj', 'st_rad', 'st_teff', 'st_met', 'st_logg'):
+                    if column not in edata:
+                        continue
+                    errors = [column + suffix for suffix in ('err1', 'err2') if column + suffix in edata]
+                    paired_columns.update(errors)
+                    records = edata.loc[edata[column].notna()]
+                    if not records.empty:
+                        fields = [column, *errors]
+                        paired_columns.update(fields)
+                        for field in fields:
+                            default.loc[default.pl_name == i, field] = records[field].iloc[0]
+
                 # for each nan column in default
                 nans = ddata.isna()
                 for k in ddata.keys():
-                    if k in {'orbital_constraints', 'pl_refname', 'pl_orbeccenerr1', 'pl_orbeccenerr2',
+                    if k in paired_columns or k in {'orbital_constraints', 'pl_refname', 'pl_orbeccenerr1', 'pl_orbeccenerr2',
                              'pl_orbeccenlim', 'pl_orblpererr1', 'pl_orblpererr2', 'pl_orblperlim'}:
                         continue
                     if nans[k].iloc[0]:  # if col value is nan
@@ -597,17 +649,23 @@ class NASAExoplanetArchive:
         rperr = np.nan
         rs = np.nan
         rserr = np.nan
+        ratio_sides = None
 
         # compute Rp/Rs
         if 'pl_trandep' in data and data['pl_trandep'] is not None:
             rprs = np.sqrt(data['pl_trandep'] / 100.)
-            if data.get('pl_trandeperr1') is not None and data.get('pl_trandeperr2') is not None:
-                rprserr = np.sqrt(np.abs((data['pl_trandeperr1'] / 100.) * (data['pl_trandeperr2'] / 100.))) / (2. * rprs)
+            sides = positive_uncertainty_pair(data.get('pl_trandeperr2'), data.get('pl_trandeperr1'))
+            if sides is not None and rprs > 0:
+                lower, upper = sides
+                ratio_sides = (rprs - np.sqrt(max(0., (data['pl_trandep'] - lower) / 100.)),
+                               np.sqrt((data['pl_trandep'] + upper) / 100.) - rprs)
+                rprserr = np.sqrt(np.prod(sides)) / (200. * rprs)
 
         elif 'pl_ratror' in data and data['pl_ratror'] is not None:
             rprs = data['pl_ratror']
             if data.get('pl_ratrorerr1') is not None and data.get('pl_ratrorerr2') is not None:
                 rprserr = np.sqrt(np.abs(data['pl_ratrorerr1'] * data['pl_ratrorerr2']))
+            ratio_sides = positive_uncertainty_pair(data.get('pl_ratrorerr2'), data.get('pl_ratrorerr1'))
 
         # check if rprs is still 0 or nan
         if np.isnan(rprs) or rprs <= 0.:
@@ -621,6 +679,11 @@ class NASAExoplanetArchive:
                 if not np.isnan(rs) and not np.isnan(rp):
                     rprserr = np.sqrt((rperr / rs) ** 2 + (-rp * rserr / rs ** 2) ** 2)
                     rprs = rp / rs
+                    planet_sides = positive_uncertainty_pair(data.get('pl_radjerr2'), data.get('pl_radjerr1'))
+                    star_sides = positive_uncertainty_pair(data.get('st_raderr2'), data.get('st_raderr1'))
+                    if planet_sides is not None and star_sides is not None:
+                        ratio_sides = tuple(np.hypot(dr * R_JUP.value / rs, rp * ds * R_SUN.value / rs**2)
+                                            for dr, ds in zip(planet_sides, reversed(star_sides)))
 
         # compute a/Rs
         if 'pl_ratdor' not in data or data['pl_ratdor'] is None or data['pl_ratdor'] < 1.:
@@ -641,9 +704,11 @@ class NASAExoplanetArchive:
             'rprs': float(rprs) if not np.isnan(rprs) else np.nan,
             'rprsUnc': float(rprserr) if not np.isnan(rprserr) else np.nan,
             'aRs': float(data['pl_ratdor']) if 'pl_ratdor' in data and data['pl_ratdor'] is not None else np.nan,
-            'aRsUnc': float(np.sqrt(np.abs(data.get('pl_ratdorerr1', 1) * data['pl_ratdorerr2']))) if 'pl_ratdorerr2' in data and data['pl_ratdorerr2'] is not None else 0.1,
+            'aRsUnc': float(np.sqrt(np.abs(data['pl_ratdorerr1'] * data['pl_ratdorerr2']))) if data.get('pl_ratdorerr1') is not None and data.get('pl_ratdorerr2') is not None else 0.1,
             'inc': float(data['pl_orbincl']) if 'pl_orbincl' in data and data['pl_orbincl'] is not None else np.nan,
             'incUnc': float(np.sqrt(np.abs(data['pl_orbinclerr1'] * data['pl_orbinclerr2']))) if 'pl_orbinclerr1' in data and 'pl_orbinclerr2' in data and data['pl_orbinclerr1'] is not None and data['pl_orbinclerr2'] is not None else 0.1,
+            'incUncPos': float(data['pl_orbinclerr1']) if data.get('pl_orbinclerr1') is not None else None,
+            'incUncNeg': float(data['pl_orbinclerr2']) if data.get('pl_orbinclerr2') is not None else None,
             'omega': float(data.get('pl_orblper') or 0),
             'ecc': float(nominal_eccentricity(data.get('pl_orbeccen') or 0, self.orbital_constraints)),
             'teff': float(data['st_teff']) if 'st_teff' in data and data['st_teff'] is not None else np.nan,
@@ -667,6 +732,14 @@ class NASAExoplanetArchive:
 
         if self.pl_dict['incUnc'] == 0:
             self.pl_dict['incUnc'] = 0.1
+
+        for column, key in (('pl_orbper', 'pPerUnc'), ('pl_tranmid', 'midTUnc'), ('pl_ratdor', 'aRsUnc')):
+            for suffix, column_suffix in (('Neg', 'err2'), ('Pos', 'err1')):
+                value = data.get(column + column_suffix)
+                if value is not None and np.isfinite(value):
+                    self.pl_dict[key + suffix] = float(value)
+        if ratio_sides is not None:
+            self.pl_dict.update(rprsUncNeg=-float(ratio_sides[0]), rprsUncPos=float(ratio_sides[1]))
 
 
 # temp, need to remove user_input from NEA

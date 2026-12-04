@@ -34,7 +34,9 @@ def input_ephemeris_epoch_key(values):
 
 
 def is_ephemeris_metadata_key(key):
-    return key == 'ephemeris_timing' or (key.startswith('midT') and key not in ('midT', 'midTUnc'))
+    return key == 'ephemeris_timing' or (key.startswith('midT') and key not in (
+        'midT', 'midTUnc', 'midTUncPos', 'midTUncNeg',
+    ))
 
 
 def copy_ephemeris_metadata(parameters, source):

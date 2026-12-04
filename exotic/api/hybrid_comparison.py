@@ -111,6 +111,7 @@ def run_hybrid4_fit(reference, atmosphere, backend='cpp'):
         use_impactparameter_rather_than_inclination_to_fit=getattr(
             reference, 'use_impactparameter_rather_than_inclination_to_fit', True),
         duration_prior=copy.deepcopy(getattr(reference, 'duration_prior', None)),
+        inclination_prior=copy.deepcopy(getattr(reference, 'inclination_prior', None)),
         baseline_fit_mask=copy.deepcopy(getattr(reference, 'baseline_fit_mask', None)),
         fixed_parameter_errors=copy.deepcopy(getattr(reference, 'fixed_parameter_errors', {})),
         fixed_flux_baseline=getattr(reference, 'fixed_flux_baseline', False),

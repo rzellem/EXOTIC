@@ -142,3 +142,10 @@ prv.cookies
 /exotic/api/native/*.so
 /exotic/api/native/*.dylib
 /exotic/api/native/build_info.json
+/exogauntlet-inclination-results
+exogauntlet-inclination-results.zip
+exogauntlet-replay.zip
+exogauntlet-results.zip
+exogauntlet-results/results/CoRoT-1b_2024-11-26_OGG/result.json
+/exogauntlet-results
+/scripts

@@ -14,6 +14,30 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
+TRANSIT_ERROR_FIELDS = {
+    'pPer': ('pPerUnc', 'Orbital Period'),
+    'midT': ('midTUnc', 'Mid-Transit Time'),
+    'rprs': ('rprsUnc', 'Ratio of Planet to Stellar Radius (Rp/Rs)'),
+    'aRs': ('aRsUnc', 'Ratio of Distance to Stellar Radius (a/Rs)'),
+    'inc': ('incUnc', 'Orbital Inclination (deg)'),
+}
+
+
+def positive_uncertainty_pair(lower, upper):
+    """Return the positive magnitudes of two supplied error bars."""
+    try:
+        lower, upper = abs(float(lower)), abs(float(upper))
+    except (TypeError, ValueError):
+        return None
+    if isfinite(lower) and isfinite(upper) and lower > 0 and upper > 0:
+        return lower, upper
+    return None
+
+
+def parameter_uncertainty_sides(values, key):
+    """Return explicit lower and upper widths for a legacy uncertainty key."""
+    return positive_uncertainty_pair(values.get(key + 'Neg'), values.get(key + 'Pos'))
+
 
 def residual_plot_limits(residual_percent):
     """Center on zero with a total span of 1.5 times the retained data range.
@@ -47,6 +71,7 @@ BOOLEAN_CONFIG_TRUE_STRINGS = frozenset(('y', 'yes', 'true', '1', 'on'))
 BOOLEAN_CONFIG_FALSE_STRINGS = frozenset(('n', 'no', 'false', '0', 'off', ''))
 OPEN_ELEVATION_URL = 'https://api.open-elevation.com/api/v1/lookup'
 OPEN_ELEVATION_TIMEOUT = 30
+NEXTASTRO_ELEVATION_URL = 'https://archive.nextastro.org/api/elevation/v1'
 
 
 def coerce_boolean_config_value(value):
@@ -659,3 +684,22 @@ def open_elevation(lat, long):
     except (requests.exceptions.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
         log.debug("Open-Elevation lookup failed: %s", exc)
         return False
+
+
+def nextastro_elevation(lat, long):
+    """Return the Archive's GLO-90 elevation in metres, or None if unavailable."""
+    try:
+        response = requests.get(
+            NEXTASTRO_ELEVATION_URL,
+            params={'lat': lat, 'lon': long},
+            timeout=OPEN_ELEVATION_TIMEOUT,
+        )
+        response.raise_for_status()
+        elevation = response.json()['elevation_m']
+        if isinstance(elevation, bool):
+            return None
+        elevation = float(elevation)
+    except (requests.exceptions.RequestException, KeyError, TypeError, ValueError, OverflowError) as exc:
+        log.debug("NextAstro GLO-90 elevation lookup failed: %s", exc)
+        return None
+    return elevation if isfinite(elevation) else None

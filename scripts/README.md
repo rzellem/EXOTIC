@@ -1,5 +1,40 @@
 # Manual validation scripts
 
+## ExoGauntlet geometry replay
+
+`replay_exogauntlet.py` walks the observation folders immediately below the
+specified drive directory. It selects one final `AAVSO_*.txt` export per
+observation, using the latest dated reduction directory or file modification
+time for an undated export. It skips AID and comparison-star diagnostic files.
+
+Run from the updated EXOTIC checkout in its existing Python environment. The
+commands list the selections, check saved inclination priors, and run the fits.
+
+```bash
+python scripts/replay_exogauntlet.py "/mnt/md0/ftp/user_data/<drive-user>/ExoGauntlet" --list
+python scripts/replay_exogauntlet.py "/mnt/md0/ftp/user_data/<drive-user>/ExoGauntlet" \
+  --check-priors --workers 4
+python -u scripts/replay_exogauntlet.py "/mnt/md0/ftp/user_data/<drive-user>/ExoGauntlet" \
+  --output ./exogauntlet-replay-results --workers 4
+```
+
+Use `--only "observation-folder-name"` to select a pilot. Repeat `--only` for
+multiple observations. The replay uses the inclination and uncertainty saved
+in the AAVSO input priors or matching EXOTIC inits. `--check-priors` reports the
+values and source for each selected export without launching a fit.
+
+The two fits share the exported photometry, time standard, exposure and
+limb-darkening settings. Where the export declares a saved out-of-transit
+baseline, the same correction is used for both. The replay uses the saved
+fit's Tmid as its reference epoch with a shared search window and reruns the LM
+geometry assessment. `summary.csv` records the selected input, previous and
+updated posterior medians and 68% intervals, and the path to each
+`comparison.png`. Each figure overlays the two model curves on the light curve
+and includes timing, model flux depth and radius-ratio area depth histograms.
+The summary records whether the Gaussian inclination and duration priors were
+applied. An observation without a saved inclination uncertainty gets a summary
+row explaining the missing input.
+
 ## Claret and hybrid4 on saved light curves
 
 `compare_hybrid4_lightcurves.py` runs both UltraNest models on an existing

@@ -18,10 +18,16 @@ except ImportError:
 
 try:
     from utils import coerce_boolean_config_value, user_input, init_params, typecast_check, \
-        process_lat_long, find, open_elevation
+        process_lat_long, find, open_elevation, nextastro_elevation, \
+        parameter_uncertainty_sides, TRANSIT_ERROR_FIELDS
 except ImportError:
     from .utils import coerce_boolean_config_value, user_input, init_params, typecast_check, \
-        process_lat_long, find, open_elevation
+        process_lat_long, find, open_elevation, nextastro_elevation, \
+        parameter_uncertainty_sides, TRANSIT_ERROR_FIELDS
+try:
+    from .orbital_uncertainty import archive_orbital_records
+except ImportError:
+    from orbital_uncertainty import archive_orbital_records
 try:
     from animate import animate_toggle
 except ImportError:
@@ -129,6 +135,11 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
     parameters = {}
     for key in CANDIDATE_NUMERIC_KEYS:
         parameters[key] = coerce_finite_float(planet_dict.get(key))
+    for key, _ in TRANSIT_ERROR_FIELDS.values():
+        for suffix in ('Neg', 'Pos'):
+            value = coerce_finite_float(planet_dict.get(key + suffix))
+            if value is not None:
+                parameters[key + suffix] = value
     for key in ('transit_depth', 'transit_depth_unc', 'transit_duration', 'transit_duration_unc'):
         parameters[key] = coerce_finite_float(info_dict.get(key))
     parameters['transit_depth_unit'] = info_dict.get('transit_depth_unit') or 'fraction'
@@ -168,6 +179,15 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
                      f'[{source.get("kind", "unspecified")}: {source.get("reference", "source not supplied")}]')
     if 'midT' in filled:
         copy_ephemeris_metadata(planet_dict, suggestions)
+    for value_key, (uncertainty_key, _) in TRANSIT_ERROR_FIELDS.items():
+        selected_value = coerce_finite_float(planet_dict.get(value_key))
+        if selected_value is None or selected_value != coerce_finite_float(suggestions.get(value_key)):
+            continue
+        for suffix in ('Neg', 'Pos'):
+            key = uncertainty_key + suffix
+            value = coerce_finite_float(suggestions.get(key))
+            if value is not None and candidate_parameter_missing(planet_dict.get(key)):
+                planet_dict[key] = value
     info_dict['candidate_parameter_estimates'] = payload
     gaia = payload.get('gaia')
     if isinstance(gaia, dict):
@@ -1082,6 +1102,30 @@ class Inputs:
         self.info_dict['demosaic_algorithm'] = normalize_demosaic_algorithm(
             self.info_dict.get('demosaic_algorithm'))
         planet_dict = init_params(planet_params, planet_dict, data['planetary_parameters'])
+        supplied = data['planetary_parameters']
+        for uncertainty_key, label in TRANSIT_ERROR_FIELDS.values():
+            for suffix, sign in (('Neg', '-'), ('Pos', '+')):
+                key = uncertainty_key + suffix
+                value = supplied.get(f'{label} ({sign}) Uncertainty', supplied.get(key))
+                if value is not None:
+                    planet_dict[key] = value
+            sides = parameter_uncertainty_sides(planet_dict, uncertainty_key)
+            if sides is not None and candidate_parameter_missing(planet_dict.get(uncertainty_key)):
+                planet_dict[uncertainty_key] = math.sqrt(sides[0] * sides[1])
+        if not self.info_dict.get('orbital_constraints'):
+            orbit = {}
+            for key, label, column in (
+                ('ecc', 'Orbital Eccentricity', 'pl_orbeccen'),
+                ('omega', 'Argument of Periastron (deg)', 'pl_orblper'),
+            ):
+                upper = supplied.get(f'{label} (+) Uncertainty')
+                lower = supplied.get(f'{label} (-) Uncertainty')
+                limit = supplied.get(f'{label} Limit Flag')
+                if any(value not in (None, '') for value in (upper, lower, limit)):
+                    orbit.update({column: planet_dict.get(key), column + 'err1': upper,
+                                  column + 'err2': lower, column + 'lim': limit if limit not in (None, '') else 0})
+            if orbit:
+                self.info_dict['orbital_constraints'] = archive_orbital_records([orbit])
         epoch_key = input_ephemeris_epoch_key(data['planetary_parameters'])
         if epoch_key is not None:
             metadata = input_ephemeris_metadata(data['planetary_parameters'])
@@ -1400,18 +1444,19 @@ def elevation(elev, lat, long, hdr=None, required=True, non_interactive_run=Fals
                          "latitude and longitude from Open Elevation.")
                 animate_toggle(True)
                 try:
-                    elev = open_elevation(lat, long)
+                    elev = coerce_finite_float(open_elevation(lat, long))
+                    if elev is None:
+                        log_info("\nOpen-Elevation could not provide a height. Trying NextAstro GLO-90.")
+                        elev = nextastro_elevation(lat, long)
                 finally:
                     animate_toggle()
-                if elev is False or coerce_finite_float(elev) is None:
+                if elev is None:
                     if non_interactive_run:
                         log_info("\nWarning: EXOTIC could not retrieve elevation. "
                                  "Using 0 metres for this non-interactive run.", warn=True)
                         return 0.0
                     log_info("\nWarning: EXOTIC could not retrieve elevation.", warn=True)
                     elev = user_input("Enter the elevation (in meters) of where you observed: ", type_=float)
-                else:
-                    elev = coerce_finite_float(elev)
             return elev
         except ValueError:
             log_info("Error: The entered elevation is incorrect.", error=True)

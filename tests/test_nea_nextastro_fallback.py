@@ -140,8 +140,10 @@ def test_colab_lookup_resolves_nextastro_parameters_when_nasa_archive_unavailabl
             'rpOverRs': {'value': 0.12, 'errPlus': 0.004, 'errMinus': 0.003},
             'aOverRs': {'value': 3.0, 'errPlus': 0.2, 'errMinus': 0.1},
             'inclinationDeg': {'value': 83.5, 'errPlus': 0.8, 'errMinus': 0.7},
-            'eccentricity': 0.0,
-            'argPeriastronDeg': 0.0,
+            'eccentricity': 0.063,
+            'eccentricityUncertainty': {'errPlus': 0.021, 'errMinus': -0.023},
+            'argPeriastronDeg': 51.0,
+            'argPeriastronUncertaintyDeg': {'errPlus': 20.0, 'errMinus': -19.0},
             'starTeffK': {'value': 6300.0, 'errPlus': 50.0, 'errMinus': 40.0},
             'starFeh': {'value': 0.2, 'errPlus': 0.03, 'errMinus': 0.02},
             'starLogg': {'value': 4.1, 'errPlus': 0.05, 'errMinus': 0.04},
@@ -180,12 +182,24 @@ def test_colab_lookup_resolves_nextastro_parameters_when_nasa_archive_unavailabl
     assert pl_dict['midT'] == 2450000.5
     assert pl_dict['rprs'] == 0.12
     assert pl_dict['aRs'] == 3.0
+    assert pl_dict['incUncPos'] == 0.8
+    assert pl_dict['incUncNeg'] == -0.7
+    assert pl_dict['pPerUncPos'] == .001 and pl_dict['pPerUncNeg'] == -.001
+    assert pl_dict['midTUncPos'] == .0002 and pl_dict['midTUncNeg'] == -.0003
+    assert pl_dict['aRsUncPos'] == .2 and pl_dict['aRsUncNeg'] == -.1
+    assert pl_dict['rprsUncPos'] == .004 and pl_dict['rprsUncNeg'] == -.003
+    orbit, = nea.orbital_constraints
+    assert orbit['ecc']['kind'] == orbit['omega']['kind'] == 'measurement'
+    assert (orbit['ecc']['error_minus'], orbit['ecc']['error_plus']) == (-.023, .021)
+    assert (orbit['omega']['error_minus'], orbit['omega']['error_plus']) == (-19., 20.)
 
     # Standard Colab validates the name and exports parameters after planet_info().
     assert nea.resolve_name() is True
     exported = json.loads(nea.planet_info(fancy=True))
     assert exported['Planet Name'] == 'WASP-12 b'
     assert exported['Orbital Period (days)'] == 1.09
+    assert exported['Orbital Inclination (deg) (+) Uncertainty'] == 0.8
+    assert exported['Orbital Inclination (deg) (-) Uncertainty'] == -0.7
 
 
 @pytest.mark.parametrize('loaded_params', [None, {}, {'pName': 'WASP-16 b'}])

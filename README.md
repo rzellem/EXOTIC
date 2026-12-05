@@ -111,7 +111,7 @@ Get EXOTIC up and running faster with a json file. Please see the included file 
             "AAVSO Observer Code (blank if none)": "RTZ",
             "Secondary Observer Codes (blank if none)": "",
 
-            "Observation date": "17-December-2017",
+            "Observation date": "20-December-2017",
             "Obs. Latitude": "+32.41638889",
             "Obs. Longitude": "-110.73444444",
             "Obs. Elevation (meters)": 2616,
@@ -152,7 +152,7 @@ Get EXOTIC up and running faster with a json file. Please see the included file 
             "Star Surface Gravity (-) Uncertainty": -0.04
     },
     "optional_info": {
-            "Pre-reduced File:": "/sample-data/NormalizedFlux_HAT-P-32 b_December 17, 2017.txt",
+            "Pre-reduced File:": "sample-data/temp/NormalizedFlux_HAT-P-32 b_20-December-2017.txt",
             "Pre-reduced File Time Format (BJD_TDB, JD_UTC, MJD_UTC)": "BJD_TDB",
             "Pre-reduced File Units of Flux (flux, magnitude, millimagnitude)": "flux",
 

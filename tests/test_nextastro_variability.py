@@ -796,7 +796,7 @@ def test_nextastro_gaia_bp_rp_lookup_is_cached(monkeypatch):
     assert first == second
     assert first['color'] == pytest.approx(1.3)
     assert first['label'] == 'BP-RP'
-    assert first['catalog_source'] == 'NextAstro Gaia DR3'
+    assert first['catalog_source'] == 'NextAstro Gaia DR4'
     assert captured == [(
         exotic_module.NEXTASTRO_GAIA_DISTPM_ENDPOINT,
         {'ra': 10.1234568, 'dec': -20.25},

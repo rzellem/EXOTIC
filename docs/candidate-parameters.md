@@ -20,11 +20,12 @@ retain their existing behaviour.
 
 EXOTIC sends the candidate name, coordinates and current planetary parameters to
 `https://archive.nextastro.org/api/candidate_parameters`. It preserves supplied
-values and fills missing ones from Archive's confirmed-planet/TOI cache, Gaia DR3
+values and fills missing ones from Archive's confirmed-planet/TOI cache, Gaia DR4
 stellar values, target-specific ratio calculations, and Archive's existing
 EXOTIC setup starting approximations.
-Gaia is matched with Archive's existing nearest-source lookup; the source ID and
-separation are reported for review. Images and light curves are not uploaded.
+Archive matches the coordinates against Gaia DR4 astrometry, then uses the matched
+DR4 source ID to look up stellar estimates in `ap_xp`. The report includes the
+source ID and angular separation. Images and light curves are not uploaded.
 
 Every filled value is labelled `catalogue`, `gaia`, `derived`, or `approximation` in the
 console and the local `working_artifacts/NextAstroCandidateParameters.json`
@@ -120,7 +121,7 @@ reported; it is not silently replaced with a circular model.
 Gaia GSP-Phot estimates temperature, log(g) and [M/H]. Its 16th/84th percentile
 bounds supply asymmetric uncertainty widths. [M/H] is used as an approximation
 to EXOTIC's [Fe/H]; those intervals omit systematic uncertainty. See the
-[ESA GSP-Phot documentation](https://gea.esac.esa.int/archive/documentation/GDR3/Data_analysis/chap_cu8par/sec_cu8par_apsis/ssec_cu8par_apsis_gspphot.html).
+[ESA GSP-Phot documentation](https://gea.esac.esa.int/archive/documentation/GDR4/Data_analysis/chap_cu8par/sec_cu8par_apsis/ssec_cu8par_apsis_gspphot.html).
 
 Lookup failures are printed. A failed endpoint request leaves inputs unchanged;
 partial responses label any starting approximations and report unavailable

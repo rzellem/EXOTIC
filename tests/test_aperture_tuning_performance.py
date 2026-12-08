@@ -33,6 +33,28 @@ def test_fixed_aperture_scale_respects_comparison_only_estimation():
     assert scale == pytest.approx(1.3)
 
 
+@pytest.mark.parametrize(("sigma", "expected_min", "expected_max", "expected_count"), [
+    (0.5, 3.0, 3.0, 1),
+    (1.0, 3.0, 4.71, 5),
+    (3.0, 3.5325, 14.13, 5),
+])
+def test_fixed_coarse_and_refined_grids_respect_minimum_pixel_radius(
+        sigma, expected_min, expected_max, expected_count):
+    apertures = exotic_module.coarse_aperture_sigma_grid(sigma)
+    radii = apertures * sigma
+    assert len(radii) == expected_count
+    assert radii[0] == pytest.approx(expected_min)
+    assert radii[-1] == pytest.approx(expected_max)
+
+    refined, _, _, _ = exotic_module.auto_tune_aperture_sigma_grid(
+        apertures, np.array([8.0]), {}, 0, np.array([]), fixed_reference_sigma=sigma,
+    )
+    assert refined[0] * sigma >= expected_min - 1e-12
+    assert refined[-1] * sigma <= expected_max + 1e-12
+    if expected_count == 1:
+        np.testing.assert_allclose(refined * sigma, [3.0])
+
+
 def test_evenly_spaced_aperture_tuning_indices_span_full_sequence():
     indices = exotic_module.evenly_spaced_aperture_tuning_indices(524, max_frames=24)
 
@@ -180,6 +202,47 @@ def test_aperture_tuning_cutout_grid_matches_direct_local_measurement():
 
     np.testing.assert_allclose(result["comp1"][0], expected_flux)
     np.testing.assert_allclose(result["comp1_bg"][0], expected_bg)
+
+
+@pytest.mark.parametrize("processing", ["memmap", "scaled_fits", "dark_and_repair"])
+def test_aperture_tuning_flags_only_affected_star_from_raw_pixels(tmp_path, processing):
+    positions = [(15, 20), (35, 20)]
+    paths = []
+    for i in range(2):
+        dtype = np.uint16 if processing == "scaled_fits" else float
+        pixels = np.full((41, 51), 200, dtype=dtype)
+        for j, (x, y) in enumerate(positions):
+            pixels[y, x] = 950 if i == j else 900
+        path = tmp_path / f"frame{i}.fits"
+        fits.writeto(path, pixels, fits.Header({"EXPTIME": 1.0}))
+        paths.append(path)
+
+    psf = {
+        f"comp{i + 1}": np.tile([x, y, 750, 1.0, 1.0, 200, 0], (2, 1))
+        for i, (x, y) in enumerate(positions)
+    }
+    dark = repair = None
+    if processing == "dark_and_repair":
+        dark = np.full((41, 51), 100.0)
+        defects = np.zeros(dark.shape, dtype=bool)
+        for x, y in positions:
+            defects[y, x] = True
+        repair = {"mask": defects, "detect_low": False}
+    frames, _, saturated = exotic_module.build_aperture_tuning_cutouts(
+        paths, [0, 1], psf, [0, 1], False, 1.0, generalDark=dark,
+        bad_pixel_reference=repair, reject_overexposed=True, overexposure_threshold=900.0,
+    )
+    if repair is not None:
+        assert np.max(frames[0]["stars"]["comp1"]["data"]) < 900.0
+    np.testing.assert_array_equal(saturated["comp1"], [True, False])
+    np.testing.assert_array_equal(saturated["comp2"], [False, True])
+    data = exotic_module.populate_aperture_tuning_data_from_cutouts(
+        frames, [3.0], [0.0], [0, 1], False, 1.0,
+    )
+    for i in range(len(frames)):
+        exotic_module.apply_overexposure_masks_to_aperture_frame(data, i, False, saturated)
+    np.testing.assert_array_equal(np.isfinite(data["comp1"][:, 0, 0]), [False, True])
+    np.testing.assert_array_equal(np.isfinite(data["comp2"][:, 0, 0]), [True, False])
 
 
 def test_image_process_pool_uses_spawn_context_on_windows(monkeypatch):

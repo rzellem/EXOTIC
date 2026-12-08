@@ -121,19 +121,27 @@ def test_reduction_stages_calibration_then_native_repair_then_binning(tmp_path, 
 
 
 def test_one_saturated_bayer_site_remains_rejectable(tmp_path):
-    from exotic.exotic import prepare_bin2x2_reduction, saturation_value_from_header
-    image = np.full((4, 4), 5.)
-    image[0, 0] = 1000
+    from exotic.exotic import (
+        load_calibrated_reduction_frame, prepare_bin2x2_reduction, saturation_value_from_header,
+    )
+    image = np.full((4, 4), 105.)
+    image[0, 0] = 950
     source = tmp_path / 'saturated.fits'
     fits.writeto(source, image, fits.Header({'EXPTIME': 1, 'SATURATE': 1000}))
+    bad_map = tmp_path / 'bad.fits'
+    bad = np.zeros(image.shape, dtype=np.uint8)
+    bad[0, 0] = 1
+    fits.writeto(bad_map, bad)
     info = dict(save=str(tmp_path), demosaic_fmt='BGGR',
-                detect_bad_pixels_from_darks=False, detect_low_pixels_before_photometry=False)
-    empty = np.empty((0, 0))
-    paths, configured = prepare_bin2x2_reduction([str(source)], info, empty, empty, empty)
-    result = fits.getdata(paths[0]); header = fits.getheader(paths[0])
+                bad_pixel_map=str(bad_map), detect_bad_pixels_from_darks=False,
+                detect_low_pixels_before_photometry=False)
+    paths, _ = prepare_bin2x2_reduction([str(source)], info, np.full(image.shape, 100.), None, None)
+    header, result, saturated = load_calibrated_reduction_frame(
+        paths[0], None, None, None, None, None, None, raw_saturation_threshold=3600.0,
+    )
     assert saturation_value_from_header(header) == 4000
-    assert result[0, 0] >= 4000
-    assert result[1, 1] == 20
+    np.testing.assert_array_equal(result, np.full((2, 2), 20.))
+    np.testing.assert_array_equal(saturated, [[True, False], [False, False]])
 
 
 @pytest.mark.parametrize('pattern', ['RGGB', 'BGGR', 'GRBG', 'GBRG'])
@@ -159,8 +167,10 @@ def test_channel_reduction_calibration_geometry_and_saturation(tmp_path, pattern
     header = fits.getheader(paths[0]); result = fits.getdata(paths[0])
     assert result.shape == (4, 4)
     expected = bin_bayer_channel(image, pattern, output)
-    expected[1, 1] = max(expected[1, 1], 1000 * len(selected))
     np.testing.assert_array_equal(result, expected)
+    saturated = fits.getdata(paths[0], extname='EXOSAT').astype(bool)
+    assert saturated.sum() == 1
+    assert saturated[1, 1]
     assert result[0, 0] < header['SATURATE']
     assert header['SATURATE'] == 1000 * len(selected)
     assert header['RDNOISE'] == pytest.approx(3 * np.sqrt(len(selected)))

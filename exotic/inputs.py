@@ -191,7 +191,7 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
     info_dict['candidate_parameter_estimates'] = payload
     gaia = payload.get('gaia')
     if isinstance(gaia, dict):
-        log_info(f'NextAstro matched Gaia DR3 source {gaia.get("source_id")} '
+        log_info(f'NextAstro matched Gaia DR4 source {gaia.get("source_id")} '
                  f'at {gaia.get("separation_arcsec")} arcsec from the target.')
     if filled and info_dict.get('save'):
         try:

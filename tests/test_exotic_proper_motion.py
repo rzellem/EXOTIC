@@ -2672,6 +2672,15 @@ def test_resolve_frame_aperture_radii_accepts_scalar_values():
     assert annuli[0] == pytest.approx(12.0)
 
 
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_resolve_frame_aperture_radii_enforces_three_pixel_minimum(adaptive):
+    radii, annuli = resolve_frame_aperture_radii(
+        [np.nan, 0.0, 1.62, 4.0], [8.0], adaptive_apertures=adaptive, frame_sigma=0.9,
+    )
+    np.testing.assert_allclose(radii, [np.nan, 0.0, 3.0, 3.6 if adaptive else 4.0])
+    np.testing.assert_allclose(annuli, [7.2 if adaptive else 8.0])
+
+
 def test_resolve_sky_annulus_geometry_enforces_fwhm_floor_and_min_sky_pixels():
     geometry = resolve_sky_annulus_geometry(aperture_radius=1.5, annulus_width=2.0, psf_sigma=1.0)
 
@@ -2777,19 +2786,19 @@ def test_fov_aperture_geometry_uses_adaptive_reported_radii():
 
 def test_summarize_adaptive_aperture_usage_reports_frame_scaled_stats():
     psf_rows = np.array([
-        [0.0, 0.0, 1.0, 2.0, 2.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 3.0, 3.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 4.0, 4.0, 0.0, 0.0],
     ])
 
     summary = summarize_adaptive_aperture_usage(psf_rows, aperture_scale=2.5, annulus_scale=9.0, fallback_sigma=1.0)
 
-    np.testing.assert_allclose(summary["aperture_series"], np.array([5.0, 7.5, 10.0]))
-    np.testing.assert_allclose(summary["annulus_series"], np.array([18.0, 27.0, 36.0]))
-    np.testing.assert_allclose(summary["fwhm_series"], np.array([4.71, 7.065, 9.42]))
+    np.testing.assert_allclose(summary["aperture_series"], np.array([3.0, 7.5, 10.0]))
+    np.testing.assert_allclose(summary["annulus_series"], np.array([9.0, 27.0, 36.0]))
+    np.testing.assert_allclose(summary["fwhm_series"], np.array([2.355, 7.065, 9.42]))
     assert np.isclose(summary["aperture_median"], 7.5)
-    assert np.isclose(summary["aperture_std"], np.std([5.0, 7.5, 10.0]))
-    assert np.isclose(summary["aperture_min"], 5.0)
+    assert np.isclose(summary["aperture_std"], np.std([3.0, 7.5, 10.0]))
+    assert np.isclose(summary["aperture_min"], 3.0)
     assert np.isclose(summary["aperture_max"], 10.0)
     assert summary["aperture_sigma"] == 2.5
     assert summary["annulus_sigma"] == 9.0

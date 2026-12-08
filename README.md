@@ -395,7 +395,7 @@ Candidate runs with missing parameters offer an optional NextAstro auto-fill. Se
 `optional_info.use_nextastro_candidate_estimator` to `true` to select it directly.
 Unattended candidate runs, including unattended `-ov` runs, enable it by default
 when the setting is absent. An explicit `false` disables it without prompting.
-It fills only missing inputs from target catalogues, Gaia DR3
+It fills only missing inputs from target catalogues, Gaia DR4
 astrophysical parameters, target-specific ratio estimates, and labelled Archive
 starting approximations. Missing a/Rs uses period and Gaia stellar mass/radius;
 missing Rp/Rs uses available transit depth; missing inclination uses total
@@ -569,7 +569,7 @@ automatic estimation. A smaller API ceiling still applies.
 
 - Image to image alignment for centroid tracking
 
-- Optimal Aperture Photometry
+- Optimal Aperture Photometry with a minimum science aperture radius of 3 image pixels
 
 - PSF Photometry
 

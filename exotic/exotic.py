@@ -11905,6 +11905,15 @@ def saturation_value_from_header(header):
     return None
 
 
+def reduction_saturation_value(info, header):
+    configured = parse_saturation_value(info.get('saturation_value', info.get('saturation_value_adu')))
+    if configured == SATURATION_VALUE_DEFAULT:
+        header_value = saturation_value_from_header(header)
+        if header_value is not None:
+            return header_value
+    return configured
+
+
 def parse_overexposure_threshold_fraction(config_value):
     if config_value is None:
         return OVEREXPOSURE_THRESHOLD_FRACTION_DEFAULT
@@ -14964,18 +14973,18 @@ def overexposure_aperture_radius_from_psf_row(psf_row, fallback_sigma=np.nan):
     sigma = psf_sigma_from_fit(psf_row, fallback_sigma=fallback_sigma)
     if not np.isfinite(sigma) or sigma <= 0:
         sigma = 1.0
-    return max(float(APERTURE_SIGMA_MAX) * float(sigma), 1.0)
+    return max(APERTURE_SIGMA_MAX * sigma, APERTURE_MIN_RADIUS_PIXELS)
 
 
-def aperture_contains_overexposed_pixel(data, xc, yc, aperture_radius, threshold_value,
+def aperture_contains_overexposed_pixel(data, xc, yc, aperture_radius, threshold_value=None,
                                         fast_mode=False):
+    """Test raw saturation flags, or pixel counts when a threshold is supplied."""
     if not (
         np.isfinite(xc)
         and np.isfinite(yc)
         and np.isfinite(aperture_radius)
         and aperture_radius > 0
-        and np.isfinite(threshold_value)
-        and threshold_value > 0
+        and (threshold_value is None or (np.isfinite(threshold_value) and threshold_value > 0))
     ):
         return False
 
@@ -14989,6 +14998,8 @@ def aperture_contains_overexposed_pixel(data, xc, yc, aperture_radius, threshold
 
     if data_cutout is None:
         return False
+    if threshold_value is None:
+        return bool(np.any(data_cutout[mask.data > 0]))
 
     cutout = np.asarray(data_cutout, dtype=float)
     weights = np.asarray(mask.data, dtype=float)
@@ -15038,7 +15049,7 @@ def summarize_adaptive_aperture_usage(psf_rows, aperture_scale, annulus_scale, f
     )
     frame_sigma[~np.isfinite(frame_sigma) | (frame_sigma <= 0)] = np.nan
 
-    aperture_series = aperture_scale * frame_sigma
+    aperture_series = apply_minimum_aperture_radius(aperture_scale * frame_sigma)
     annulus_series = annulus_scale * frame_sigma
     fwhm_series = GAUSSIAN_SIGMA_TO_FWHM * frame_sigma
 
@@ -15157,13 +15168,20 @@ def build_observing_background_series(psf_data, aper_data, photometry_info, comp
     return background_series
 
 
+def apply_minimum_aperture_radius(apertures):
+    apertures = np.asarray(apertures, dtype=float)
+    return np.where(
+        apertures > 0, np.maximum(apertures, APERTURE_MIN_RADIUS_PIXELS), apertures,
+    )
+
+
 def resolve_frame_aperture_radii(apertures, annuli, adaptive_apertures=False, frame_sigma=np.nan,
                                  fallback_sigma=np.nan):
     aperture_values = np.asarray(apertures, dtype=float).reshape(-1)
     annulus_values = np.asarray(annuli, dtype=float).reshape(-1)
 
     if not adaptive_apertures:
-        return aperture_values, annulus_values
+        return apply_minimum_aperture_radius(aperture_values), annulus_values
 
     sigma_to_use = float(frame_sigma) if np.isfinite(frame_sigma) and frame_sigma > 0 else np.nan
     if (not np.isfinite(sigma_to_use) or sigma_to_use <= 0) and np.isfinite(fallback_sigma) and fallback_sigma > 0:
@@ -15171,7 +15189,7 @@ def resolve_frame_aperture_radii(apertures, annuli, adaptive_apertures=False, fr
     if not np.isfinite(sigma_to_use) or sigma_to_use <= 0:
         sigma_to_use = 1.0
 
-    return aperture_values * sigma_to_use, annulus_values * sigma_to_use
+    return apply_minimum_aperture_radius(aperture_values * sigma_to_use), annulus_values * sigma_to_use
 
 
 # Initialze plate status log
@@ -18271,7 +18289,8 @@ def discover_fortuitous_vsx_variables(
         gain_e_per_adu=None,
         saturation_threshold=None,
         maximum_magnitude_error=FORTUITOUS_VARIABLE_MAX_ESTIMATED_MAGNITUDE_ERROR,
-        use_nextastro_vsx_cache_first=USE_NEXTASTRO_VSX_CACHE_FIRST_DEFAULT):
+        use_nextastro_vsx_cache_first=USE_NEXTASTRO_VSX_CACHE_FIRST_DEFAULT,
+        *, raw_saturation_mask=None):
     if not wcs_file or reference_image is None or img_scale is None:
         return []
     try:
@@ -18343,13 +18362,13 @@ def discover_fortuitous_vsx_variables(
             if target_distance <= REFERENCE_FALLBACK_DEDUPE_RADIUS_PIXELS:
                 continue
         if (
-            _finite_float(saturation_threshold) is not None
+            (raw_saturation_mask is not None or _finite_float(saturation_threshold) is not None)
             and aperture_contains_overexposed_pixel(
-                reference_image,
+                reference_image if raw_saturation_mask is None else raw_saturation_mask,
                 x_pos,
                 y_pos,
                 REFERENCE_FALLBACK_DETECTION_APERTURE_RADIUS_PIXELS,
-                float(saturation_threshold),
+                _finite_float(saturation_threshold) if raw_saturation_mask is None else None,
             )
         ):
             continue
@@ -19649,7 +19668,7 @@ def _cached_nextastro_gaia_bp_rp(ra, dec, max_separation_arcsec):
         'label': 'BP-RP',
         'first_column': first_column,
         'second_column': second_column,
-        'catalog_source': 'NextAstro Gaia DR3',
+        'catalog_source': 'NextAstro Gaia DR4',
         'gaia_source_id': gaia.get('source_id'),
         'gaia_separation_arcsec': separation,
     }
@@ -19854,7 +19873,8 @@ def select_automatic_optimal_calibration_stars(
         colour_term_metadata=None,
         brightest_first=False,
         saturation_threshold=None,
-        catalog_match_radius_arcsec=NEXTASTRO_PHOTOMETRY_MATCH_RADIUS_ARCSEC):
+        catalog_match_radius_arcsec=NEXTASTRO_PHOTOMETRY_MATCH_RADIUS_ARCSEC,
+        *, raw_saturation_mask=None):
     max_count = parse_automatic_calibration_selector_count(count)
     if image_data is None or field_catalog is None:
         return [], []
@@ -19912,7 +19932,7 @@ def select_automatic_optimal_calibration_stars(
         log_nextastro_gaia_color_lookup_summary(gaia_lookup_state)
         log_info(
             "Warning: automatic calibration selector could not derive a target color from the "
-            "NextAstro photometry catalog or Gaia DR3.",
+            "NextAstro photometry catalog or Gaia DR4.",
             warn=True,
         )
         return [], []
@@ -19999,13 +20019,13 @@ def select_automatic_optimal_calibration_stars(
             evaluated_ids.add(id(star))
             if (
                 brightest_first
-                and _finite_float(saturation_threshold) is not None
+                and (raw_saturation_mask is not None or _finite_float(saturation_threshold) is not None)
                 and aperture_contains_overexposed_pixel(
-                    image_data,
+                    image_data if raw_saturation_mask is None else raw_saturation_mask,
                     x_pos,
                     y_pos,
                     REFERENCE_FALLBACK_DETECTION_APERTURE_RADIUS_PIXELS,
-                    float(saturation_threshold),
+                    _finite_float(saturation_threshold) if raw_saturation_mask is None else None,
                 )
             ):
                 continue
@@ -20242,18 +20262,18 @@ def log_nextastro_gaia_color_lookup_summary(lookup_state):
         return
     if matched:
         log_info(
-            "Gaia DR3 BP-RP fallback supplied color data for "
+            "Gaia DR4 BP-RP fallback supplied color data for "
             f"{matched} of {attempted} queried star(s)."
         )
     if lookup_state.get('error'):
         log_info(
-            "Warning: Gaia DR3 BP-RP fallback became unavailable after "
+            "Warning: Gaia DR4 BP-RP fallback became unavailable after "
             f"{attempted} request(s): {lookup_state['error']}",
             warn=True,
         )
     elif lookup_state.get('remaining', 0) <= 0:
         log_info(
-            "Warning: Gaia DR3 BP-RP fallback reached its per-selection request limit; "
+            "Warning: Gaia DR4 BP-RP fallback reached its per-selection request limit; "
             "remaining candidates were evaluated only with photometry-catalog colors.",
             warn=True,
         )
@@ -20565,15 +20585,18 @@ def prepare_bin2x2_reduction(inputfiles, info, generalDark, generalBias, general
     if len(inputfiles) == 0:
         raise ValueError(f'No usable FITS frames for {output}')
     pattern = str(info.get('demosaic_fmt') or '').upper()
-    sample_count = len(bayer_sites(pattern, output))
+    sites = bayer_sites(pattern, output)
+    sample_count = len(sites)
     origin = binned_origin(pattern, output)
     root = Path(info['save']) / 'working_artifacts'
     root.mkdir(parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(prefix=f'{output}_', dir=root))
 
-    def load_native(path):
+    def load_native(path, *, raw_saturation_threshold=None):
         return load_calibrated_reduction_frame(
-            path, generalDark, generalBias, generalFlat, None, None, None)
+            path, generalDark, generalBias, generalFlat, None, None, None,
+            raw_saturation_threshold=raw_saturation_threshold,
+        )
 
     native_info = dict(info, save=str(destination))
     existing = None
@@ -20593,25 +20616,28 @@ def prepare_bin2x2_reduction(inputfiles, info, generalDark, generalBias, general
         summary_path.parent.mkdir(parents=True, exist_ok=True)
         summary_path.write_text(json.dumps(reference['summary'], indent=2), encoding='utf-8')
     paths = []
+    fraction = parse_overexposure_threshold_fraction(info.get('overexposure_threshold_fraction'))
+
+    def native_threshold(header):
+        return reduction_saturation_value(info, header) * fraction
+
     for index, source in enumerate(inputfiles):
-        header, image = load_native(source)
-        # Establish the actual native saturation limit before removing Bayer metadata.
-        saturation = parse_saturation_value(info.get('saturation_value'))
-        if saturation == SATURATION_VALUE_DEFAULT:
-            saturation = saturation_value_from_header(header) or saturation
-        fraction = parse_overexposure_threshold_fraction(info.get('overexposure_threshold_fraction'))
+        header, image, native_saturated = load_native(source, raw_saturation_threshold=native_threshold)
+        saturation = reduction_saturation_value(info, header)
         image = repair_bayer_pixels(image, reference)
-        native_saturated = image >= saturation * fraction
         image = bin_bayer_channel(image, pattern, output)
-        # A single saturated Bayer site must not disappear into a dimmer tile sum.
-        saturated_tiles = bin_bayer_channel(native_saturated, pattern, output) > 0
-        image[saturated_tiles] = np.maximum(image[saturated_tiles], saturation * sample_count)
+        # Retain saturation flags for the contributing native pixels alongside the calibrated sums.
+        height, width = image.shape
+        saturated_tiles = np.zeros(image.shape, dtype=np.uint8)
+        for y, x in sites:
+            saturated_tiles |= native_saturated[y:2 * height:2, x:2 * width:2]
         header = binned_header(header, output, pattern)
         header['SATURATE'] = saturation * sample_count
         header['EXOSRC'] = str(source)
-        header.add_history(f'Saturated selected sites flag their output tile at >={sample_count}x native saturation.')
+        header['EXOSAT'] = (saturation * fraction, 'Native raw saturation threshold in ADU')
+        saturation_hdu = fits.CompImageHDU(saturated_tiles, name='EXOSAT', compression_type='RICE_1')
         target = destination / f'{index:06d}_{Path(source).name.split(".")[0]}.fits'
-        fits.writeto(target, image, header, overwrite=False)
+        fits.HDUList([fits.PrimaryHDU(image, header), saturation_hdu]).writeto(target, overwrite=False)
         paths.append(str(target))
         if index == 0 or (index + 1) % 25 == 0 or index + 1 == len(inputfiles):
             log_info(f'{output} preparation: {index + 1}/{len(inputfiles)}')
@@ -21349,6 +21375,18 @@ def read_reduction_image_header(file_name):
 def read_reduction_image_data(image_hdu):
     """The required image read/decompression boundary, shared by frame loaders."""
     return image_hdu.data
+
+
+def raw_saturation_aperture_data(hdul, header, raw_pixels, threshold, *, image_unchanged=False):
+    """Keep raw aperture counts or capture flags before calibration can alter them."""
+    if header.get('EXOBIN') == '2x2' and 'EXOSAT' in hdul:
+        return np.asarray(hdul['EXOSAT'].data, dtype=bool), None
+    if image_unchanged:
+        return raw_pixels, threshold
+    saturated = np.greater(raw_pixels, threshold)
+    if raw_pixels.dtype.kind == 'f':
+        np.isfinite(raw_pixels, out=saturated, where=saturated)
+    return saturated, None
 
 
 def load_image_data(file_name):
@@ -22640,6 +22678,7 @@ SPARSE_MISSING_WCS_DROP_THRESHOLD = 0.03
 POINTING_REJECTION_MIN_FRAMES = 5
 POINTING_REJECTION_MAX_ITERS = 5
 
+APERTURE_MIN_RADIUS_PIXELS = 3.0
 # Automatic aperture-grid tuning constants (in PSF sigma units)
 GAUSSIAN_SIGMA_TO_FWHM = 2.355
 APERTURE_MIN_FWHM_MULTIPLIER = 0.5
@@ -26526,9 +26565,9 @@ def realTimeReduce(i, target_name, p_dict, info_dict, ax, use_nextastro_astromet
             f"aperture scales are in PSF sigma units (1 image FWHM = {GAUSSIAN_SIGMA_TO_FWHM:.3f} sigma)."
         )
     log_info(
-        "Realtime aperture candidates are limited to "
-        f"{APERTURE_MIN_FWHM_MULTIPLIER:.1f}-{APERTURE_MAX_FWHM_MULTIPLIER:.1f} image FWHM "
-        f"({APERTURE_SIGMA_MIN:.2f}-{APERTURE_SIGMA_MAX:.2f} sigma)."
+        f"Realtime aperture scales span {APERTURE_MIN_FWHM_MULTIPLIER:.1f}-"
+        f"{APERTURE_MAX_FWHM_MULTIPLIER:.1f} image FWHM, with a minimum radius of "
+        f"{APERTURE_MIN_RADIUS_PIXELS:g} px."
     )
     if use_aperture_corrections_and_full_image_fwhm:
         log_info("Aperture corrections and full-image FWHM estimation enabled for realtime photometry.")
@@ -31468,18 +31507,23 @@ def load_calibrated_reduction_image(file_name, generalDark, generalBias, general
 
 def load_calibrated_reduction_frame(file_name, generalDark, generalBias, generalFlat,
                                     demosaic_fmt, demosaic_out, demosaic_mult,
-                                    bad_pixel_reference=None):
-    hdul = fits.open(name=file_name, memmap=False, cache=False,
-                     lazy_load_hdus=bad_pixel_processing.PREPARATION_BACKEND == 'cpp',
-                     ignore_missing_end=True)
-    extension = 0
-    image_header = hdul[extension].header
-    while image_header["NAXIS"] == 0:
-        extension += 1
+                                    bad_pixel_reference=None, *, raw_saturation_threshold=None):
+    """Read and calibrate once, optionally returning the raw saturation mask."""
+    with fits.open(name=file_name, memmap=False, cache=False,
+                   lazy_load_hdus=bad_pixel_processing.PREPARATION_BACKEND == 'cpp',
+                   ignore_missing_end=True) as hdul:
+        extension = 0
         image_header = hdul[extension].header
-
-    image_data = read_reduction_image_data(hdul[extension])
-    hdul.close()
+        while image_header["NAXIS"] == 0:
+            extension += 1
+            image_header = hdul[extension].header
+        image_data = read_reduction_image_data(hdul[extension])
+        if raw_saturation_threshold is not None:
+            threshold = (
+                raw_saturation_threshold(image_header)
+                if callable(raw_saturation_threshold) else raw_saturation_threshold
+            )
+            raw_saturation_mask, _ = raw_saturation_aperture_data(hdul, image_header, image_data, threshold)
 
     image_data = apply_cals(
         image_data,
@@ -31491,6 +31535,8 @@ def load_calibrated_reduction_frame(file_name, generalDark, generalBias, general
     )
     image_data = demosaic_img(image_data, demosaic_fmt, demosaic_out, demosaic_mult, 1)
     image_data = repair_bad_pixels_in_frame(image_data, bad_pixel_reference, copy=False)
+    if raw_saturation_threshold is not None:
+        return image_header, image_data, raw_saturation_mask
     return image_header, image_data
 
 
@@ -31611,6 +31657,7 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
 
     for sample_index, frame_index in enumerate(frame_indices):
         memmap_hdul = None
+        pixel_threshold = None
         if use_memmap:
             try:
                 memmap_hdul, header, image_data = _open_memmapped_reduction_frame(
@@ -31620,18 +31667,8 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
                 if memmap_hdul is not None:
                     memmap_hdul.close()
                 memmap_hdul = None
-                header, image_data = load_calibrated_reduction_frame(
-                    inputfiles[frame_index],
-                    generalDark,
-                    generalBias,
-                    generalFlat,
-                    demosaic_fmt,
-                    demosaic_out,
-                    demosaic_mult,
-                    bad_pixel_reference=bad_pixel_reference,
-                )
-        else:
-            header, image_data = load_calibrated_reduction_frame(
+        if memmap_hdul is None:
+            frame = load_calibrated_reduction_frame(
                 inputfiles[frame_index],
                 generalDark,
                 generalBias,
@@ -31640,6 +31677,15 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
                 demosaic_out,
                 demosaic_mult,
                 bad_pixel_reference=bad_pixel_reference,
+                raw_saturation_threshold=overexposure_threshold if reject_overexposed else None,
+            )
+            header, image_data = frame[:2]
+            if reject_overexposed:
+                saturation_pixels = frame[2]
+            del frame
+        elif reject_overexposed:
+            saturation_pixels, pixel_threshold = raw_saturation_aperture_data(
+                memmap_hdul, header, image_data, overexposure_threshold, image_unchanged=True,
             )
         frame_sigma = aperture_frame_sigma_from_psf_data(
             psf_data,
@@ -31688,11 +31734,11 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
             }
             if reject_overexposed:
                 sample_overexposed_masks[ckey][sample_index] = aperture_contains_overexposed_pixel(
-                    image_data,
+                    saturation_pixels,
                     xc,
                     yc,
                     overexposure_aperture_radius_from_psf_row(row, fallback_sigma=frame_sigma),
-                    overexposure_threshold,
+                    pixel_threshold,
                     fast_mode=fast_aperture_mask,
                 )
 
@@ -31709,6 +31755,8 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
         else:
             sample_airmass.append(np.nan)
         frames.append({'frame_sigma': frame_sigma, 'stars': stars})
+        if reject_overexposed:
+            del saturation_pixels
         del image_data
         if memmap_hdul is not None:
             memmap_hdul.close()
@@ -31763,19 +31811,32 @@ def populate_aperture_tuning_data_from_cutouts(cutout_frames, apertures, annuli,
     return aper_data
 
 
+def aperture_sigma_bounds(fixed_reference_sigma=None):
+    """Return the scale range for adaptive apertures or a fixed pixel grid."""
+    if fixed_reference_sigma is None:
+        return APERTURE_SIGMA_MIN, APERTURE_SIGMA_MAX
+    lower = max(APERTURE_SIGMA_MIN, APERTURE_MIN_RADIUS_PIXELS / fixed_reference_sigma)
+    return lower, max(lower, APERTURE_SIGMA_MAX)
+
+
+def coarse_aperture_sigma_grid(fixed_reference_sigma=None):
+    low, high = aperture_sigma_bounds(fixed_reference_sigma)
+    return np.linspace(low, high, APERTURE_AUTOTUNE_COARSE_APER_POINTS if high > low else 1)
+
+
 def _refined_sigma_grid(center, lower_bound, upper_bound, half_width, points):
     low = max(lower_bound, center - half_width)
     high = min(upper_bound, center + half_width)
     if high <= low:
         low, high = lower_bound, upper_bound
-    return np.linspace(low, high, points)
+    return np.linspace(low, high, points if high > low else 1)
 
 
 def auto_tune_aperture_sigma_grid(coarse_apertures_sigma, coarse_annuli_sigma, coarse_aper_data, comp_star_count,
                                   subset_airmass, require_comp_star=True,
                                   skip_low_comparison_coverage_rejection=False,
                                   psf_quality_masks=None,
-                                  use_exactly_the_comps_provided=False):
+                                  use_exactly_the_comps_provided=False, *, fixed_reference_sigma=None):
     best_candidate = None
     best_score = np.inf
     best_sort_key = (np.inf, np.inf)
@@ -31826,10 +31887,11 @@ def auto_tune_aperture_sigma_grid(coarse_apertures_sigma, coarse_annuli_sigma, c
         center_aper_sigma = best_candidate['aper_sigma']
         center_annulus_sigma = best_candidate['annulus_sigma']
 
+    aperture_lower, aperture_upper = aperture_sigma_bounds(fixed_reference_sigma)
     refined_apertures_sigma = _refined_sigma_grid(
         center_aper_sigma,
-        APERTURE_SIGMA_MIN,
-        APERTURE_SIGMA_MAX,
+        aperture_lower,
+        aperture_upper,
         APERTURE_AUTOTUNE_APER_HALF_WIDTH_SIGMA,
         APERTURE_AUTOTUNE_REFINED_APER_POINTS,
     )
@@ -37797,7 +37859,15 @@ def _main_impl():
             if wcs_file:
                 if should_log_plate_solution_path(wcs_file):
                     log_info(f"\n{format_plate_solution_reference(wcs_file)}")
-                reference_image = load_calibrated_reduction_image(
+                check_reference_saturation = photometer_fortuitous_variables or (
+                    stellar_variability_only and use_ensemble_photometry_for_stellar_variability
+                )
+                reference_threshold = (
+                    reduction_saturation_value(exotic_infoDict, header)
+                    * parse_overexposure_threshold_fraction(exotic_infoDict.get('overexposure_threshold_fraction'))
+                    if check_reference_saturation else None
+                )
+                reference_frame = load_calibrated_reduction_frame(
                     inputfiles[0],
                     generalDark,
                     generalBias,
@@ -37806,7 +37876,11 @@ def _main_impl():
                     demosaic_out,
                     demosaic_mult,
                     bad_pixel_reference=bad_pixel_reference,
+                    raw_saturation_threshold=reference_threshold,
                 )
+                reference_image = reference_frame[1]
+                reference_saturation_mask = reference_frame[2] if check_reference_saturation else None
+                del reference_frame
                 wcs_header = get_first_image_header(wcs_file)
                 ra_wcs, dec_wcs = get_ra_dec(wcs_header, image_shape=reference_image.shape)
 
@@ -37978,30 +38052,6 @@ def _main_impl():
                             automatic_comp_count,
                             maximum_number_of_ensemble_comparisons_for_transit,
                         )
-                    ensemble_candidate_saturation_threshold = None
-                    if stellar_variability_ensemble_candidate_search:
-                        configured_candidate_saturation = parse_saturation_value(
-                            exotic_infoDict.get(
-                                'saturation_value',
-                                exotic_infoDict.get('saturation_value_adu', SATURATION_VALUE_DEFAULT),
-                            )
-                        )
-                        header_candidate_saturation = saturation_value_from_header(header)
-                        candidate_saturation = configured_candidate_saturation
-                        if (
-                            header_candidate_saturation is not None
-                            and configured_candidate_saturation == SATURATION_VALUE_DEFAULT
-                        ):
-                            candidate_saturation = header_candidate_saturation
-                        ensemble_candidate_saturation_threshold = (
-                            candidate_saturation
-                            * parse_overexposure_threshold_fraction(
-                                exotic_infoDict.get(
-                                    'overexposure_threshold_fraction',
-                                    OVEREXPOSURE_THRESHOLD_FRACTION_DEFAULT,
-                                )
-                            )
-                        )
                     automatic_comp_stars, automatic_candidates = select_automatic_optimal_calibration_stars(
                         reference_image,
                         reference_image.shape,
@@ -38013,8 +38063,10 @@ def _main_impl():
                         count=automatic_comp_count,
                         colour_term_metadata=colour_term_metadata_from_info(exotic_infoDict),
                         brightest_first=stellar_variability_ensemble_candidate_search,
-                        saturation_threshold=ensemble_candidate_saturation_threshold,
                         catalog_match_radius_arcsec=photometry_catalog_match_radius_arcsec,
+                        raw_saturation_mask=(
+                            reference_saturation_mask if stellar_variability_ensemble_candidate_search else None
+                        ),
                     )
                     log_automatic_optimal_calibration_selection(
                         automatic_comp_stars,
@@ -38048,28 +38100,6 @@ def _main_impl():
 
                 science_comp_stars = [list(position) for position in exotic_infoDict['comp_stars']]
                 fortuitous_ensemble_stars = list(science_comp_stars)
-                configured_fortuitous_saturation = parse_saturation_value(
-                    exotic_infoDict.get(
-                        'saturation_value',
-                        exotic_infoDict.get('saturation_value_adu', SATURATION_VALUE_DEFAULT),
-                    )
-                )
-                header_fortuitous_saturation = saturation_value_from_header(header)
-                fortuitous_saturation = configured_fortuitous_saturation
-                if (
-                    header_fortuitous_saturation is not None
-                    and configured_fortuitous_saturation == SATURATION_VALUE_DEFAULT
-                ):
-                    fortuitous_saturation = header_fortuitous_saturation
-                fortuitous_saturation_threshold = (
-                    fortuitous_saturation
-                    * parse_overexposure_threshold_fraction(
-                        exotic_infoDict.get(
-                            'overexposure_threshold_fraction',
-                            OVEREXPOSURE_THRESHOLD_FRACTION_DEFAULT,
-                        )
-                    )
-                )
 
                 if photometer_fortuitous_variables:
                     if use_single_comparison_for_fortuitous_variables:
@@ -38095,7 +38125,7 @@ def _main_impl():
                         field_catalog=nextastro_field_catalog,
                         exposure_seconds=(header_exptimes[0] if len(header_exptimes) else 1.0),
                         gain_e_per_adu=exotic_infoDict.get('gain_electrons_per_adu'),
-                        saturation_threshold=fortuitous_saturation_threshold,
+                        raw_saturation_mask=reference_saturation_mask,
                         use_nextastro_vsx_cache_first=use_nextastro_vsx_cache_first,
                     )
                 else:
@@ -38175,8 +38205,8 @@ def _main_impl():
                             count=fortuitous_comp_count,
                             colour_term_metadata=colour_term_metadata_from_info(exotic_infoDict),
                             brightest_first=True,
-                            saturation_threshold=fortuitous_saturation_threshold,
                             catalog_match_radius_arcsec=photometry_catalog_match_radius_arcsec,
+                            raw_saturation_mask=reference_saturation_mask,
                         )
                         check_for_variable_stars(
                             ra_wcs,
@@ -38267,8 +38297,8 @@ def _main_impl():
                         count=fortuitous_comp_count,
                         colour_term_metadata=colour_term_metadata_from_info(exotic_infoDict),
                         brightest_first=True,
-                        saturation_threshold=fortuitous_saturation_threshold,
                         catalog_match_radius_arcsec=photometry_catalog_match_radius_arcsec,
+                        raw_saturation_mask=reference_saturation_mask,
                     )
                     check_for_variable_stars(
                         ra_wcs,
@@ -38429,6 +38459,7 @@ def _main_impl():
                         list(coords) for coords in provided_comparison_radec
                     ]
                 vsp_list = [vsp_star['pos'] for vsp_star in vsp_comp_stars.values()]
+                del reference_saturation_mask
                 plateStatus.initializeComparisonStarCount(len(exotic_infoDict['comp_stars']))
             else:
                 if comparisons_supplied_as_radec:
@@ -38580,6 +38611,7 @@ def _main_impl():
                 )
             )
             overexposure_threshold = saturation_value * overexposure_threshold_fraction
+            raw_overexposure_threshold = finite_header_float(header.get('EXOSAT')) or overexposure_threshold
             if not use_psf_photometry and not use_aperture_photometry:
                 log_info("Error: both PSF and aperture photometry are disabled in optional_info.", error=True)
                 return
@@ -38664,8 +38696,8 @@ def _main_impl():
             if reject_overexposed_stars:
                 log_info(
                     "Overexposed-star rejection enabled: target frames and comparison-star measurements "
-                    f"with aperture pixels above {overexposure_threshold:.1f} will be rejected "
-                    f"(saturation_value={saturation_value:.1f}, "
+                    f"with raw aperture pixels above {raw_overexposure_threshold:.1f} ADU will be rejected "
+                    f"(raw saturation={raw_overexposure_threshold / overexposure_threshold_fraction:.1f} ADU, "
                     f"threshold_fraction={overexposure_threshold_fraction:.3f})."
                 )
             else:
@@ -38712,11 +38744,7 @@ def _main_impl():
                     len(inputfiles),
                     max_frames=coarse_tune_frames,
                 )
-                coarse_apertures_sigma = np.linspace(
-                    APERTURE_SIGMA_MIN,
-                    APERTURE_SIGMA_MAX,
-                    APERTURE_AUTOTUNE_COARSE_APER_POINTS,
-                )
+                coarse_apertures_sigma = coarse_aperture_sigma_grid()
                 coarse_annuli_sigma = np.linspace(
                     ANNULUS_SIGMA_MIN,
                     ANNULUS_SIGMA_MAX,
@@ -38736,14 +38764,6 @@ def _main_impl():
             apers = None
             annuli = None
             aperture_grid_tuned = False
-            coarse_aper_data = None
-            if use_aperture_photometry:
-                coarse_aper_data = initialize_aperture_data_store(
-                    coarse_tune_frames,
-                    len(coarse_apertures_sigma),
-                    len(coarse_annuli_sigma),
-                    comp_star_count,
-                )
             aper_data = None
             coarse_frame_cache = [None] * coarse_tune_frames if use_aperture_photometry else []
 
@@ -38762,9 +38782,9 @@ def _main_impl():
                 )
             if use_aperture_photometry:
                 log_info(
-                    "Aperture candidates are limited to "
-                    f"{APERTURE_MIN_FWHM_MULTIPLIER:.1f}-{APERTURE_MAX_FWHM_MULTIPLIER:.1f} image FWHM "
-                    f"({APERTURE_SIGMA_MIN:.2f}-{APERTURE_SIGMA_MAX:.2f} sigma)."
+                    f"Aperture scales span {APERTURE_MIN_FWHM_MULTIPLIER:.1f}-"
+                    f"{APERTURE_MAX_FWHM_MULTIPLIER:.1f} image FWHM, with a minimum radius of "
+                    f"{APERTURE_MIN_RADIUS_PIXELS:g} px."
                 )
                 if use_aperture_corrections_and_full_image_fwhm:
                     log_info("Aperture corrections and full-image FWHM estimation enabled per optional_info setting.")
@@ -38870,6 +38890,8 @@ def _main_impl():
                 )
                 if not np.isfinite(sigma) or sigma <= 0:
                     sigma = 1.0
+                fixed_reference_sigma = None if use_adaptive_apertures else sigma
+                coarse_apertures_sigma = coarse_aperture_sigma_grid(fixed_reference_sigma)
 
                 memmap_cutouts = can_memmap_aperture_tuning_cutouts(
                     generalDark=generalDark,
@@ -38944,11 +38966,15 @@ def _main_impl():
                     skip_low_comparison_coverage_rejection=skip_low_comp_coverage_rejection,
                     psf_quality_masks=tuning_psf_quality_masks,
                     use_exactly_the_comps_provided=use_exactly_the_comps_provided,
+                    fixed_reference_sigma=fixed_reference_sigma,
+                )
+                refined_apers, refined_annuli = resolve_frame_aperture_radii(
+                    refined_apertures_sigma, refined_annuli_sigma, adaptive_apertures=True, frame_sigma=sigma,
                 )
                 refined_tuning_data = populate_aperture_tuning_data_from_cutouts(
                     tuning_cutouts,
-                    refined_apertures_sigma if use_adaptive_apertures else refined_apertures_sigma * sigma,
-                    refined_annuli_sigma if use_adaptive_apertures else refined_annuli_sigma * sigma,
+                    refined_apertures_sigma if use_adaptive_apertures else refined_apers,
+                    refined_annuli_sigma if use_adaptive_apertures else refined_annuli,
                     aperture_estimation_comp_indices,
                     use_adaptive_apertures,
                     sigma,
@@ -38964,8 +38990,8 @@ def _main_impl():
                 tuning_selection = select_comparison_calibrated_photometry(
                     tuning_psf_data,
                     refined_tuning_data,
-                    refined_apertures_sigma * sigma,
-                    refined_annuli_sigma * sigma,
+                    refined_apers,
+                    refined_annuli,
                     tuning_airmass,
                     aperture_estimation_stars,
                     sigma,
@@ -38986,7 +39012,7 @@ def _main_impl():
                                 side_selection = select_comparison_calibrated_photometry(
                                     {key: value[sample] for key, value in tuning_psf_data.items()},
                                     {key: value[sample] for key, value in refined_tuning_data.items()},
-                                    refined_apertures_sigma * sigma, refined_annuli_sigma * sigma,
+                                    refined_apers, refined_annuli,
                                     tuning_airmass[sample], aperture_estimation_stars, sigma,
                                     skip_low_comparison_coverage_rejection=skip_low_comp_coverage_rejection,
                                     use_psf_photometry=False,
@@ -38998,8 +39024,9 @@ def _main_impl():
                                 selected_cells.append(side_selection or tuning_selection)
                     aperture_scales = np.unique([refined_apertures_sigma[cell['a']] for cell in selected_cells])
                     annulus_scales = np.unique([refined_annuli_sigma[cell['an']] for cell in selected_cells])
-                    apers = aperture_scales * sigma
-                    annuli = annulus_scales * sigma
+                    apers, annuli = resolve_frame_aperture_radii(
+                        aperture_scales, annulus_scales, adaptive_apertures=True, frame_sigma=sigma,
+                    )
                     aperture_values = aperture_scales if use_adaptive_apertures else apers
                     annulus_values = annulus_scales if use_adaptive_apertures else annuli
                     aper_data = initialize_aperture_data_store(
@@ -39095,6 +39122,14 @@ def _main_impl():
 
                 # IMAGES
                 imageData = read_reduction_image_data(hdul[extension])
+                if reject_overexposed_stars:
+                    frame_overexposure_threshold = (
+                        finite_header_float(image_header.get('EXOSAT')) or overexposure_threshold
+                    )
+                    saturation_pixels, pixel_threshold = raw_saturation_aperture_data(
+                        hdul, image_header, imageData, overexposure_threshold,
+                        image_unchanged=frame_uses_memmap,
+                    )
 
                 # CALS
                 if not frame_uses_memmap:
@@ -39227,11 +39262,11 @@ def _main_impl():
                         fallback_sigma=sigma,
                     )
                     if aperture_contains_overexposed_pixel(
-                        imageData,
+                        saturation_pixels,
                         target_row[0] if target_row.size > 0 else np.nan,
                         target_row[1] if target_row.size > 1 else np.nan,
                         target_radius,
-                        overexposure_threshold,
+                        pixel_threshold,
                         fast_mode=fast_aperture_mask,
                         ):
                         target_overexposed_frame_mask[i] = True
@@ -39239,7 +39274,7 @@ def _main_impl():
                             0,
                             target_row[0] if target_row.size > 0 else np.nan,
                             target_row[1] if target_row.size > 1 else np.nan,
-                            overexposure_threshold,
+                            frame_overexposure_threshold,
                         )
                         psf_flux_data['target'][i, :] = np.nan
 
@@ -39250,11 +39285,11 @@ def _main_impl():
                             fallback_sigma=sigma,
                         )
                         if aperture_contains_overexposed_pixel(
-                            imageData,
+                            saturation_pixels,
                             comp_row[0] if comp_row.size > 0 else np.nan,
                             comp_row[1] if comp_row.size > 1 else np.nan,
                             comp_radius,
-                            overexposure_threshold,
+                            pixel_threshold,
                             fast_mode=fast_aperture_mask,
                         ):
                             comp_overexposed_masks[comp_key][i] = True
@@ -39262,9 +39297,10 @@ def _main_impl():
                                 comp_idx + 1,
                                 comp_row[0] if comp_row.size > 0 else np.nan,
                                 comp_row[1] if comp_row.size > 1 else np.nan,
-                                overexposure_threshold,
+                                frame_overexposure_threshold,
                                 starLabel=tracked_vsx_labels.get(comp_key),
                             )
+                    del saturation_pixels
 
                 if use_psf_photometry:
                     psf_flux_row_fitter = (
@@ -39348,8 +39384,10 @@ def _main_impl():
                         coarse_aperture_values = coarse_apertures_sigma
                         coarse_annulus_values = coarse_annuli_sigma
                     else:
-                        coarse_aperture_values = coarse_apertures_sigma * sigma
-                        coarse_annulus_values = coarse_annuli_sigma * sigma
+                        coarse_apertures_sigma = coarse_aperture_sigma_grid(sigma)
+                        coarse_aperture_values, coarse_annulus_values = resolve_frame_aperture_radii(
+                            coarse_apertures_sigma, coarse_annuli_sigma, adaptive_apertures=True, frame_sigma=sigma,
+                        )
 
                 if use_aperture_photometry and aperture_preselected_from_sample:
                     populate_aperture_data_for_frame(
@@ -39389,8 +39427,13 @@ def _main_impl():
                                 comparison_indices=aperture_frame_sigma_comp_indices,
                             )
                             if not use_adaptive_apertures:
-                                coarse_aperture_values = coarse_apertures_sigma * sigma
-                                coarse_annulus_values = coarse_annuli_sigma * sigma
+                                coarse_apertures_sigma = coarse_aperture_sigma_grid(sigma)
+                                coarse_aperture_values, coarse_annulus_values = resolve_frame_aperture_radii(
+                                    coarse_apertures_sigma, coarse_annuli_sigma, adaptive_apertures=True, frame_sigma=sigma,
+                                )
+                        coarse_aper_data = initialize_aperture_data_store(
+                            coarse_tune_frames, len(coarse_apertures_sigma), len(coarse_annuli_sigma), comp_star_count,
+                        )
                         for sample_index in range(coarse_tune_frames):
                             populate_aperture_data_for_frame(
                                 coarse_frame_cache[sample_index],
@@ -39437,15 +39480,17 @@ def _main_impl():
                             require_comp_star=require_comp_star,
                             skip_low_comparison_coverage_rejection=skip_low_comp_coverage_rejection,
                             psf_quality_masks=coarse_psf_quality_masks,
+                            fixed_reference_sigma=None if use_adaptive_apertures else sigma,
+                        )
+                        apers, annuli = resolve_frame_aperture_radii(
+                            refined_apertures_sigma, refined_annuli_sigma, adaptive_apertures=True, frame_sigma=sigma,
                         )
                         if use_adaptive_apertures:
                             aperture_values = refined_apertures_sigma
                             annulus_values = refined_annuli_sigma
                         else:
-                            aperture_values = refined_apertures_sigma * sigma
-                            annulus_values = refined_annuli_sigma * sigma
-                        apers = refined_apertures_sigma * sigma
-                        annuli = refined_annuli_sigma * sigma
+                            aperture_values = apers
+                            annulus_values = annuli
                         aper_data = initialize_aperture_data_store(len(inputfiles), len(apers), len(annuli), comp_star_count)
                         aperture_grid_tuned = True
 
@@ -39527,12 +39572,9 @@ def _main_impl():
                         # Defensive fallback for unexpected control flow.
                         aperture_values = coarse_aperture_values
                         annulus_values = coarse_annulus_values
-                        if use_adaptive_apertures:
-                            apers = coarse_apertures_sigma * sigma
-                            annuli = coarse_annuli_sigma * sigma
-                        else:
-                            apers = coarse_aperture_values
-                            annuli = coarse_annulus_values
+                        apers, annuli = resolve_frame_aperture_radii(
+                            aperture_values, annulus_values, adaptive_apertures=use_adaptive_apertures, frame_sigma=sigma,
+                        )
                         aper_data = initialize_aperture_data_store(len(inputfiles), len(apers), len(annuli), comp_star_count)
                         aperture_grid_tuned = True
 
@@ -39638,12 +39680,10 @@ def _main_impl():
                 )
                 if not np.isfinite(aperture_reference_sigma) or aperture_reference_sigma <= 0:
                     aperture_reference_sigma = 1.0
-                if use_adaptive_apertures:
-                    aperture_grid_apers = np.asarray(aperture_values, dtype=float) * aperture_reference_sigma
-                    aperture_grid_annuli = np.asarray(annulus_values, dtype=float) * aperture_reference_sigma
-                else:
-                    aperture_grid_apers = np.asarray(aperture_values, dtype=float)
-                    aperture_grid_annuli = np.asarray(annulus_values, dtype=float)
+                aperture_grid_apers, aperture_grid_annuli = resolve_frame_aperture_radii(
+                    aperture_values, annulus_values,
+                    adaptive_apertures=use_adaptive_apertures, frame_sigma=aperture_reference_sigma,
+                )
 
                 aperture_estimation_calibration = select_comparison_calibrated_photometry(
                     psf_data,
@@ -39830,16 +39870,10 @@ def _main_impl():
                     and aperture_values is not None
                     and annulus_values is not None
                 ):
-                    if use_adaptive_apertures:
-                        fortuitous_apers = (
-                            np.asarray(aperture_values, dtype=float) * fortuitous_sigma_display
-                        )
-                        fortuitous_annuli = (
-                            np.asarray(annulus_values, dtype=float) * fortuitous_sigma_display
-                        )
-                    else:
-                        fortuitous_apers = np.asarray(aperture_values, dtype=float)
-                        fortuitous_annuli = np.asarray(annulus_values, dtype=float)
+                    fortuitous_apers, fortuitous_annuli = resolve_frame_aperture_radii(
+                        aperture_values, annulus_values,
+                        adaptive_apertures=use_adaptive_apertures, frame_sigma=fortuitous_sigma_display,
+                    )
 
                 fortuitous_psf_flux_source = (
                     psf_flux_data if use_psf_photometry else psf_data
@@ -39907,8 +39941,8 @@ def _main_impl():
                     ~target_overexposed_frame_mask,
                     note=(
                         "Dropped frames before photometry selection because one or more target aperture pixels "
-                        f"exceeded {overexposure_threshold:.1f} "
-                        f"({overexposure_threshold_fraction:.3f} of saturation_value={saturation_value:.1f})."
+                        f"exceeded the raw saturation threshold of {raw_overexposure_threshold:.1f} ADU "
+                        f"({overexposure_threshold_fraction:.3f} of the detector saturation value)."
                     ),
                 )
                 if (
@@ -40028,12 +40062,10 @@ def _main_impl():
                 sigma_display = 1.0
 
             if aperture_values is not None and annulus_values is not None:
-                if use_adaptive_apertures:
-                    apers = np.asarray(aperture_values, dtype=float) * sigma_display
-                    annuli = np.asarray(annulus_values, dtype=float) * sigma_display
-                else:
-                    apers = np.asarray(aperture_values, dtype=float)
-                    annuli = np.asarray(annulus_values, dtype=float)
+                apers, annuli = resolve_frame_aperture_radii(
+                    aperture_values, annulus_values,
+                    adaptive_apertures=use_adaptive_apertures, frame_sigma=sigma_display,
+                )
 
             exotic_infoDict['exposure'] = exp_time_med(exptimes)
 

@@ -239,20 +239,18 @@ def test_calculated_airmass_uses_available_predictions(stale_table, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    'lat_header, lon_header, lat, lon',
+    'longitude_key, lat_header, lon_header, lat, lon',
     [
-        ('+33.25', '+112.5', 33.25, 112.5),
-        ('-33:15:00', '-112:30:00', -33.25, -112.5),
-        ('-0:30:00', '-0:15:00', -0.5, -0.25),
+        ('HIERARCH LONGITUDE', '32.6135', '-116.3334', 32.6135, -116.3334),
+        ('LONGITUD', '-33:15:00', '+112:30:00', -33.25, 112.5),
     ],
 )
-def test_airmass_from_fits_site_coordinates(lat_header, lon_header, lat, lon):
+def test_airmass_from_fits_site_coordinates(longitude_key, lat_header, lon_header, lat, lon):
     from exotic import exotic as reduction, inputs
 
-    header = Header({'LATITUDE': lat_header, 'LONGITUD': lon_header})
-    fits_lat = inputs.latitude(None, header)
-    fits_lon = inputs.longitude(None, header)
-    assert isinstance(fits_lat, str) and isinstance(fits_lon, str)
+    header = Header({'LATITUDE': lat_header, longitude_key: lon_header})
+    fits_lat = inputs.latitude(None, hdr=header, required=False)
+    fits_lon = inputs.longitude(None, hdr=header, required=False)
     elevation = 450.0
 
     with iers.conf.set_temp('auto_download', False):

@@ -8299,7 +8299,8 @@ def test_prepare_lightcurve_fit_input_series_scales_target_only_counts_to_max_ex
     assert prepared["debug_relative_flux_error"] == pytest.approx(expected_error)
 
 
-def test_compute_photometry_noise_budget_includes_optional_terms():
+@pytest.mark.parametrize("sky_sigma", [0.0, 3.0], ids=["detector_fallback", "measured_background"])
+def test_compute_photometry_noise_budget_includes_optional_terms(sky_sigma):
     config = {
         "gain_e_per_adu": 2.0,
         "read_noise_electrons": 4.0,
@@ -8321,7 +8322,7 @@ def test_compute_photometry_noise_budget_includes_optional_terms():
 
     budget = compute_photometry_noise_budget(
         10000.0,
-        3.0,
+        sky_sigma,
         50.0,
         200.0,
         exposure_s=60.0,
@@ -8330,8 +8331,10 @@ def test_compute_photometry_noise_budget_includes_optional_terms():
     )
 
     assert budget["source"] == pytest.approx(np.sqrt(10000.0 / 2.0))
-    assert budget["read"] == pytest.approx(np.sqrt(50.0 * (4.0 / 2.0) ** 2))
-    assert budget["dark"] == pytest.approx(np.sqrt(50.0 * 0.1 * 60.0 / 2.0 ** 2))
+    expected_read = np.sqrt(50.0 * (4.0 / 2.0) ** 2) if sky_sigma == 0.0 else 0.0
+    expected_dark = np.sqrt(50.0 * 0.1 * 60.0 / 2.0 ** 2) if sky_sigma == 0.0 else 0.0
+    assert budget["read"] == pytest.approx(expected_read)
+    assert budget["dark"] == pytest.approx(expected_dark)
     assert budget["flat"] == pytest.approx(100.0)
     assert budget["scintillation"] > 0
     assert budget["total"] > budget["flat"]

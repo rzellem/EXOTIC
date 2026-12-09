@@ -23995,12 +23995,18 @@ def compute_scintillation_fraction(config, exposure_s=np.nan, airmass=np.nan):
 
 def compute_photometry_noise_budget(flux_adu, sky_sigma_adu, aperture_pixels, sky_pixels,
                                     exposure_s=np.nan, airmass=np.nan, noise_config=None):
+    """Return component and total uncertainties in ADU.
+
+    A positive sky_sigma_adu is the measured total background RMS per pixel,
+    including read noise and dark-current shot noise in the image. Use detector
+    metadata for those terms when the measured RMS is missing or zero.
+    """
     config = noise_config if isinstance(noise_config, dict) else {}
     gain = coerce_noise_budget_scalar(config.get('gain_e_per_adu', 1.0), require_positive=True)
     if not np.isfinite(gain):
         gain = 1.0
     flux_adu = coerce_noise_budget_scalar(flux_adu)
-    sky_sigma_adu = coerce_noise_budget_scalar(sky_sigma_adu, require_nonnegative=True)
+    sky_sigma_adu = coerce_noise_budget_scalar(sky_sigma_adu, require_positive=True)
     aperture_pixels = coerce_noise_budget_scalar(aperture_pixels, require_positive=True)
     sky_pixels = coerce_noise_budget_scalar(sky_pixels, require_positive=True)
     exposure_s = coerce_noise_budget_scalar(exposure_s, require_positive=True)
@@ -24017,17 +24023,17 @@ def compute_photometry_noise_budget(flux_adu, sky_sigma_adu, aperture_pixels, sk
                 * sky_sigma_adu ** 2
                 / sky_pixels
             )
+    elif np.isfinite(aperture_pixels):
+        read_noise = coerce_noise_budget_scalar(config.get('read_noise_electrons'), require_nonnegative=True)
+        if np.isfinite(read_noise):
+            variances['read'] = aperture_pixels * (read_noise / gain) ** 2
 
-    read_noise = coerce_noise_budget_scalar(config.get('read_noise_electrons'), require_nonnegative=True)
-    if np.isfinite(read_noise) and np.isfinite(aperture_pixels):
-        variances['read'] = aperture_pixels * (read_noise / gain) ** 2
-
-    dark_current = coerce_noise_budget_scalar(
-        config.get('dark_current_electrons_per_second_per_pixel'),
-        require_nonnegative=True,
-    )
-    if np.isfinite(dark_current) and np.isfinite(exposure_s) and np.isfinite(aperture_pixels):
-        variances['dark'] = aperture_pixels * dark_current * exposure_s / (gain ** 2)
+        dark_current = coerce_noise_budget_scalar(
+            config.get('dark_current_electrons_per_second_per_pixel'),
+            require_nonnegative=True,
+        )
+        if np.isfinite(dark_current) and np.isfinite(exposure_s):
+            variances['dark'] = aperture_pixels * dark_current * exposure_s / (gain ** 2)
 
     flux_abs = abs(float(flux_adu)) if np.isfinite(flux_adu) else np.nan
     flat_fraction = coerce_noise_budget_scalar(

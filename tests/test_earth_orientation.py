@@ -4,7 +4,8 @@ import logging
 import numpy as np
 import pytest
 from astropy import units as u
-from astropy.coordinates import EarthLocation, SkyCoord
+from astropy.coordinates import AltAz, EarthLocation, SkyCoord
+from astropy.io.fits import Header
 from astropy.time import Time
 from astropy.utils import iers
 
@@ -237,12 +238,62 @@ def test_calculated_airmass_uses_available_predictions(stale_table, monkeypatch)
     assert np.isfinite(result)
 
 
-def test_header_airmass_still_needs_no_time_conversion(monkeypatch):
+@pytest.mark.parametrize(
+    'longitude_key, lat_header, lon_header, lat, lon',
+    [
+        ('HIERARCH LONGITUDE', '32.6135', '-116.3334', 32.6135, -116.3334),
+        ('LONGITUD', '-33:15:00', '+112:30:00', -33.25, 112.5),
+    ],
+)
+def test_airmass_from_fits_site_coordinates(longitude_key, lat_header, lon_header, lat, lon):
+    from exotic import exotic as reduction, inputs
+
+    header = Header({'LATITUDE': lat_header, longitude_key: lon_header})
+    fits_lat = inputs.latitude(None, hdr=header, required=False)
+    fits_lon = inputs.longitude(None, hdr=header, required=False)
+    elevation = 450.0
+
+    with iers.conf.set_temp('auto_download', False):
+        time = Time('2017-12-20T05:00:00', scale='utc')
+        # Put the target near the meridian, above the horizon at every site.
+        ra = time.sidereal_time('mean', longitude=lon * u.deg).deg + 15.0
+        dec = lat + 10.0
+        site = EarthLocation.from_geodetic(lon * u.deg, lat * u.deg, elevation * u.m)
+        target = SkyCoord(ra=ra * u.deg, dec=dec * u.deg, frame='icrs')
+        altitude = target.transform_to(AltAz(obstime=time, location=site)).alt.radian
+        expected = 1.0 / np.sin(altitude)
+
+        actual = reduction.air_mass(header, ra, dec, fits_lat, fits_lon, elevation, time.jd)
+        numeric = reduction.air_mass(header, ra, dec, lat, lon, elevation, time.jd)
+
+    assert actual == pytest.approx(expected, rel=1e-8)
+    assert numeric == pytest.approx(expected, rel=1e-8)
+
+
+@pytest.mark.parametrize(
+    'latitude, longitude',
+    [(None, '30'), ('bad metadata', '30'), ('91', '30'), ('20', 'nan'), ('20', 'inf')],
+)
+def test_airmass_rejects_invalid_site_coordinates(latitude, longitude):
+    from exotic import exotic as reduction
+
+    with pytest.raises((TypeError, ValueError)):
+        reduction.air_mass({}, 75., 33., latitude, longitude, 450., 2458107.7)
+
+
+@pytest.mark.parametrize(
+    'header, expected',
+    [
+        ({'AIRMASS': '1.4', 'TELALT': 'invalid'}, 1.4),
+        ({'TELALT': '30'}, 2.0),
+    ],
+)
+def test_header_airmass_still_needs_no_time_conversion(monkeypatch, header, expected):
     from exotic import exotic as reduction
 
     monkeypatch.setattr(reduction, 'earth_orientation_context',
                         lambda *a, **k: pytest.fail('header airmass requires no IERS data'))
-    assert reduction.air_mass({'AIRMASS': 1.4}, None, None, None, None, None, None) == 1.4
+    assert reduction.air_mass(header, None, None, None, None, None, None) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize('standard', ['JD_UTC', 'HJD_UTC'])

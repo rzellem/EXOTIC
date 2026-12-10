@@ -248,6 +248,17 @@ def select_exposure_timestamp(header, exposure_seconds):
                     role = 'start'
                 elif 'end of' in comment:
                     role = 'end'
+            assumption = None
+            if key == 'DATE-OBS':
+                try:
+                    comment = str(header.comments[key]).lower()
+                except (AttributeError, KeyError):
+                    comment = ''
+                if not re.search(r'\b(?:start|begin)', comment):
+                    if re.search(r'\bend of exposure\b', comment):
+                        role = 'end'
+                    else:
+                        assumption = 'The DATE-OBS comment does not say if it is the start or the end of the exposure.'
             if date:
                 instant, precision = _date_candidate(header, key, scale)
             else:
@@ -263,6 +274,9 @@ def select_exposure_timestamp(header, exposure_seconds):
                    'value': str(header[key]), '_instant': instant}
             if role == 'start':
                 starts.append(row)
+                if assumption:
+                    issues.append({'source': key, 'status': 'assumed', 'reason': assumption,
+                                   'assumption': 'Existing start-of-exposure convention retained.'})
             elif role == 'end':
                 ends.append(row)
             else:
@@ -290,7 +304,8 @@ def select_exposure_timestamp(header, exposure_seconds):
         add(key, 'JD', raw_scale, 'end', date=True)
     for start in starts:
         for end in ends:
-            if end['_instant'] < start['_instant'] or pixel != 0 or end['frame'] != start['frame']:
+            if (end['source'] == 'DATE-OBS' or end['_instant'] < start['_instant'] or pixel != 0
+                    or end['frame'] != start['frame']):
                 continue
             row = dict(start)
             row.update(source=f"{start['source']}/{end['source']}", role='start_end_mid',

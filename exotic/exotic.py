@@ -15870,7 +15870,7 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
         if date is None:
             date = next((row for row in rows if row['source'].startswith(('DATE-OBS+EXPTIME', 'DATE-OBS-EXPTIME'))), None)
         if mjd is None:
-            mjd = next((row for row in rows if row['source'].startswith(('MJD-OBS+EXPTIME', 'MJD-OBS-EXPTIME'))), None)
+            mjd = next((row for row in rows if row['source'].startswith('MJD-OBS+EXPTIME')), None)
         if date and mjd:
             converted = convert_jd_to_bjd([date['jd_utc'], mjd['jd_utc']], p_dict, info_dict)
             diagnostic['mjd_date_comparison'] = {

@@ -56,6 +56,7 @@ def test_end_only_timestamp_remains_usable():
     ('Time end of exposure', 'end_exposure_mid', '01:42:39.309', False),
     ('Image exposure start time', 'start_exposure_mid', '01:42:49.309', False),
     ('Begin exposure (end of prior exposure)', 'start_exposure_mid', '01:42:49.309', False),
+    ('Start of exposure (not end of exposure)', 'start_exposure_mid', '01:42:49.309', False),
     ('Image created time', 'start_exposure_mid', '01:42:49.309', True),
     (None, 'start_exposure_mid', '01:42:49.309', True),
 ])
@@ -75,10 +76,17 @@ def test_date_obs_end_does_not_pair_with_mjd_obs():
     assert all(row['role'] != 'start_end_mid' for row in result['candidates'])
 
 
+def test_date_obs_end_pairs_with_date_beg_without_exptime():
+    hdr = fits.Header([('DATE-BEG', '2026-01-03T01:42:34.309'),
+                       ('DATE-OBS', '2026-01-03T01:42:44.309', 'Time end of exposure')])
+    assert select_exposure_timestamp(hdr, 0)['selected']['_instant'].utc.isot == '2026-01-03T01:42:39.309'
+
+
 def test_timepixr_midpoint_uses_no_half_exposure_offset():
     hdr = fits.Header({'DATE-OBS': '2021-06-12T03:00:00.123456', 'TIMEPIXR': .5, 'EXPTIME': 30.0})
-    result = select_exposure_timestamp(hdr, 30)['selected']
-    assert abs((result['_instant']-Time('2021-06-12T03:00:00.123456')).sec) < 1e-7
+    result = select_exposure_timestamp(hdr, 30)
+    assert abs((result['selected']['_instant']-Time('2021-06-12T03:00:00.123456')).sec) < 1e-7
+    assert 'TIMEPIXR=0.5' in result['issues'][0]['assumption']
 
 
 def test_timezone_date_preserves_nanosecond_digits():

@@ -274,7 +274,8 @@ def select_exposure_timestamp(header, exposure_seconds):
                 starts.append(row)
                 if assumption:
                     issues.append({'source': key, 'status': 'assumed', 'reason': assumption,
-                                   'assumption': 'Existing start-of-exposure convention retained.'})
+                                   'assumption': f'Used TIMEPIXR={pixel} to calculate the midpoint.' if pixel
+                                   else 'Existing start-of-exposure convention retained.'})
             elif role == 'end':
                 ends.append(row)
             else:
@@ -302,8 +303,9 @@ def select_exposure_timestamp(header, exposure_seconds):
         add(key, 'JD', raw_scale, 'end', date=True)
     for start in starts:
         for end in ends:
-            if (end['source'] == 'DATE-OBS' or end['_instant'] < start['_instant'] or pixel != 0
-                    or end['frame'] != start['frame']):
+            if end['_instant'] < start['_instant'] or pixel != 0 or end['frame'] != start['frame']:
+                continue
+            if end['source'] == 'DATE-OBS' and (start['source'] != 'DATE-BEG' or end['_instant'] == start['_instant']):
                 continue
             row = dict(start)
             row.update(source=f"{start['source']}/{end['source']}", role='start_end_mid',

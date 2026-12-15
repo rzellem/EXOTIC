@@ -76,9 +76,10 @@ def test_date_obs_end_does_not_pair_with_mjd_obs():
     assert all(row['role'] != 'start_end_mid' for row in result['candidates'])
 
 
-def test_date_obs_end_pairs_with_date_beg_without_exptime():
-    hdr = fits.Header([('DATE-BEG', '2026-01-03T01:42:34.309'),
-                       ('DATE-OBS', '2026-01-03T01:42:44.309', 'Time end of exposure')])
+@pytest.mark.parametrize('beg,obs', [('34.309', '44.309'), ('34.3090', '44.309'), ('34.309', '44.3090')])
+def test_date_obs_end_pairs_with_date_beg_without_exptime(beg, obs):
+    hdr = fits.Header([('DATE-BEG', f'2026-01-03T01:42:{beg}'),
+                       ('DATE-OBS', f'2026-01-03T01:42:{obs}', 'Time end of exposure')])
     assert select_exposure_timestamp(hdr, 0)['selected']['_instant'].utc.isot == '2026-01-03T01:42:39.309'
 
 

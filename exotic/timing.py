@@ -301,12 +301,15 @@ def select_exposure_timestamp(header, exposure_seconds):
         add(key, 'JD', 'utc' if key in ('DATE-UTC', 'UT-OBS') else raw_scale, 'start', date=True)
     for key in ('DATE-END', 'END-OBS'):
         add(key, 'JD', raw_scale, 'end', date=True)
+    paired_without_exptime = False
     for start in starts:
         for end in ends:
             if end['_instant'] < start['_instant'] or pixel != 0 or end['frame'] != start['frame']:
                 continue
-            if end['source'] == 'DATE-OBS' and (start['source'] != 'DATE-BEG' or end['_instant'] == start['_instant']):
-                continue
+            if end['source'] == 'DATE-OBS':
+                if start['source'] != 'DATE-BEG' or end['_instant'] == start['_instant']:
+                    continue
+                paired_without_exptime = float(exposure_seconds) == 0
             row = dict(start)
             row.update(source=f"{start['source']}/{end['source']}", role='start_end_mid',
                        precision_seconds=(start['precision_seconds']+end['precision_seconds'])/2,
@@ -329,8 +332,9 @@ def select_exposure_timestamp(header, exposure_seconds):
 
     def priority(row):
         explicit_bjd_tdb = row['source'] in ('BJD_TDB', 'BJD-TDB') and row['role'] == 'mid'
+        unshifted = paired_without_exptime and row['source'].startswith(('DATE-BEG+', 'DATE-OBS-'))
         return (row['frame'] != 'BJD', row['ambiguous_standard'], not explicit_bjd_tdb,
-                row['precision_seconds'], order[row['role']])
+                unshifted, row['precision_seconds'], order[row['role']])
 
     candidates.sort(key=priority)
     chosen = candidates[0]

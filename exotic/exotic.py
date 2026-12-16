@@ -15993,21 +15993,29 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time):
     float
         Airmass value
     """
-    if 'AIRMASS' in hdr:
-        am = float(hdr['AIRMASS'])
-    elif 'TELALT' in hdr:
-        alt = float(hdr['TELALT'])
-        cos_am = np.cos((np.pi / 180) * (90.0 - alt))
-        am = 1 / cos_am
-    else:
-        pointing = SkyCoord(f"{ra} {dec}", unit=(u.deg, u.deg), frame='icrs')
+    for key in ('AIRMASS', 'TELALT'):
+        if key not in hdr:
+            continue
+        try:
+            value = float(hdr[key])
+        except (TypeError, ValueError):
+            value = np.nan
+        if np.isfinite(value):
+            if key == 'AIRMASS' and value >= 1:
+                return value
+            if key == 'TELALT' and 0 < value <= 90:
+                return 1.0 / np.sin(np.deg2rad(value))
+        log_info(f"Ignoring invalid {key}={hdr[key]!r} for this exposure.", warn=True)
 
-        location = EarthLocation.from_geodetic(lat=lat * u.deg, lon=long * u.deg, height=elevation)
-        time = Time(time, format='jd', scale='utc', location=location)
-        with earth_orientation_context(time, logger=log):
-            point_altaz = pointing.transform_to(AltAz(obstime=time, location=location))
-        am = float(point_altaz.secz)
-    return am
+    # Recalculate only frames without a usable header measurement.
+    if isinstance(lat, str) or isinstance(long, str):
+        lat, long = float(lat), float(long)
+    pointing = SkyCoord(f"{ra} {dec}", unit=(u.deg, u.deg), frame='icrs')
+    location = EarthLocation.from_geodetic(lat=lat * u.deg, lon=long * u.deg, height=elevation)
+    time = Time(time, format='jd', scale='utc', location=location)
+    with earth_orientation_context(time, logger=log):
+        point_altaz = pointing.transform_to(AltAz(obstime=time, location=location))
+    return float(point_altaz.secz)
 
 
 def flux_conversion(fluxes, errors, flux_format):

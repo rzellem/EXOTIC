@@ -181,17 +181,25 @@ def rv_model(time, params, dt=0.0001):
 
 
 # simultaneously fit multiple data sets with global and local parameters
+def _light_curve_model(lc):
+    """Use the same multiplicative baseline for sampling and reported residuals."""
+    model = transit(lc['time'], lc['priors'])
+    trend = np.exp(lc['airmass'] * lc['priors'].get('a2', 0.))
+    scale = np.mean(lc['flux'] / (model * trend))
+    return model, trend * scale, scale
+
+
 class joint_fitter(glc_fitter):
     ns_type = 'ultranest'
 
     def __init__(self, lc_data, local_lc_bounds, rv_data, local_rv_bounds, global_bounds, ephemeris, individual_fit=True, verbose=False):
         # keys for input_data: time, flux, ferr, airmass, priors all numpy arrays
         self.lc_data = lc_data
-        self.local_lc_bounds = local_lc_bounds
+        self.local_lc_bounds = deepcopy(local_lc_bounds)
         self.rv_data = rv_data
         self.local_rv_bounds = local_rv_bounds
         self.individual_fit = individual_fit
-        self.global_bounds = global_bounds
+        self.global_bounds = deepcopy(global_bounds)
         self.ephemeris = ephemeris
         self.verbose = verbose
 
@@ -238,11 +246,7 @@ class joint_fitter(glc_fitter):
                             myfit.parameters[key] + 5*myfit.errors[key]
                         ]
                 # if using gaussian prior on inclination
-                if 'inc' in self.global_bounds:
-                    self.global_bounds['inc'] = [
-                        myfit.parameters['inc']- myfit.errors['inc']*10,
-                        min(myfit.parameters['inc']+ myfit.errors['inc']*10, 90)
-                    ]                
+                # Individual fits can refine nightly bounds, but cannot reset a shared prior.
                 del(myfit)
 
         # keys for global bounds
@@ -267,7 +271,8 @@ class joint_fitter(glc_fitter):
             boundarray.extend([self.local_lc_bounds[i][k] for k in lfreekeys[-1]])
         boundarray = np.array(boundarray)
 
-        print(boundarray)
+        # The sampler vector stores every RV dataset before the first light curve.
+        local_offsets = np.cumsum([len(gfreekeys)] + [len(keys) for keys in lfreekeys])
 
         # make global time array and time masks for each rv data set
         tmask = np.zeros(len(alltime), dtype=bool)
@@ -352,9 +357,8 @@ class joint_fitter(glc_fitter):
                     self.rv_data[i]['priors'][key] = pars[j]
 
                 # set local parameters - TODO remove or test
-                ti = sum([len(self.local_rv_bounds[k]) for k in range(i)])
                 for j, key in enumerate(lfreekeys[i]):
-                    self.rv_data[i]['priors'][key] = pars[j+ti+len(gfreekeys)]
+                    self.rv_data[i]['priors'][key] = pars[local_offsets[i] + j]
 
                 # extract relevant part of the rv model
                 model = orbit[self.rv_data[i]['time_mask']]
@@ -377,17 +381,15 @@ class joint_fitter(glc_fitter):
                     self.lc_data[i]['priors'][key] = pars[j]
 
                 # set local parameters
-                ti = sum([len(self.local_lc_bounds[k]) for k in range(i)])
                 for j, key in enumerate(lfreekeys[i+nobs_rv]):
-                    self.lc_data[i]['priors'][key] = pars[j+ti+len(gfreekeys)]
+                    self.lc_data[i]['priors'][key] = pars[local_offsets[i+nobs_rv] + j]
 
-                # compute lc model
-                model = transit(self.lc_data[i]['time'], self.lc_data[i]['priors'])
+                lc = self.lc_data[i]
+                model, baseline, _ = _light_curve_model(lc)
+                lc_chi2 += np.sum(((lc['flux'] - model * baseline) / lc['ferr'])**2)
 
-                # handle offset
-                detrend = self.lc_data[i]['flux']/model
-                model *= np.mean(detrend)
-                lc_chi2 += 2*np.sum(((self.lc_data[i]['flux']-model)/(self.lc_data[i]['ferr']))**2)
+            if self.ephemeris is None:
+                return -0.5 * (rv_chi2 + lc_chi2)
 
             # add ephemeris into chi2
             self.ephemeris['tmid_orbit'] = np.round((self.ephemeris['tmid'][:,0]-self.lc_data[0]['priors']['tmid'])/self.rv_data[0]['priors']['per'])
@@ -496,6 +498,7 @@ class joint_fitter(glc_fitter):
         data = []
         detrended = []
         models = []
+        local_radii = []
         for n in range(nobs_lc):
             self.lc_data[n]['errors'] = {}
             self.lc_data[n]['priors']['mu'] = mu
@@ -509,27 +512,38 @@ class joint_fitter(glc_fitter):
                 pkey = f"local_{n+nobs_rv}_{k}"
                 self.lc_data[n]['priors'][k] = self.parameters[pkey]
                 self.lc_data[n]['errors'][k] = self.errors[pkey]
-                if k == 'rprs' and 'rprs' not in freekeys:
-                    self.parameters[k] = self.lc_data[n]['priors'][k]
-                    self.errors[k] = self.lc_data[n]['errors'][k]
+                if k == 'rprs' and 'rprs' not in gfreekeys:
+                    local_radii.append(pkey)
 
-            model = transit(self.lc_data[n]['time'], self.lc_data[n]['priors'])
-            airmass = np.exp(self.lc_data[n]['airmass']*self.lc_data[n]['priors']['a2'])
-            detrend = self.lc_data[n]['flux']/(model*airmass)
-            self.lc_data[n]['priors']['a1'] = np.mean(detrend)
-            self.lc_data[n]['residuals'] = self.lc_data[n]['flux'] - model*airmass*self.lc_data[n]['priors']['a1']
-            self.lc_data[n]['detrend'] = self.lc_data[n]['flux']/(airmass*self.lc_data[n]['priors']['a1'])
-            self.lc_data[n]['model'] = model
-            self.lc_data[n]['phase'] = get_phase(self.lc_data[n]['time'], self.parameters['tmid'], self.parameters['per'])
-            time.extend(self.lc_data[n]['time'])
-            data.extend(self.lc_data[n]['flux'])
-            detrended.extend(detrend)
+            lc = self.lc_data[n]
+            priors = lc['priors']
+            model, baseline, priors['a1'] = _light_curve_model(lc)
+            lc['residuals'] = lc['flux'] - model * baseline
+            lc['detrend'] = lc['flux'] / baseline
+            lc['model'] = model
+            lc['phase'] = get_phase(lc['time'], priors['per'], priors['tmid'])
+            if lc.get('plot_time_range') is None:
+                lc['plot_time_range'] = (np.min(lc['time']), np.max(lc['time']))
+            lc['time_upsample'] = np.linspace(*lc['plot_time_range'], num=1000)
+            lc['phase_upsample'] = get_phase(lc['time_upsample'], priors['per'], priors['tmid'])
+            lc['transit_upsample'] = transit(lc['time_upsample'], priors)
+            time.extend(lc['time'])
+            data.extend(lc['flux'])
+            detrended.extend(lc['detrend'])
             models.extend(model)
+
+        if local_radii:
+            # Summarize the nightly mean within each joint draw to retain correlations.
+            columns = [freekeys.index(key) for key in local_radii]
+            radii = np.asarray(self.results['samples'])[:, columns].mean(axis=1)
+            self.parameters['rprs'] = np.mean([self.parameters[key] for key in local_radii])
+            self.parameters_median['rprs'] = np.median(radii)
+            self.errors['rprs'] = np.std(radii)
 
         self.time = np.array(time)
         self.data = np.array(data)
         self.models = np.array(models)
-        self.phase = (self.time-self.parameters['tmid'])/self.parameters['per']
+        self.phase = np.concatenate([lc['phase'] for lc in self.lc_data])
         self.detrended = np.array(detrended)
         self.residuals = self.detrended - self.models
 
@@ -602,8 +616,11 @@ class joint_fitter(glc_fitter):
                 offsets[self.rv_data[n]['name']].append(np.mean(detrend))
             
             # estimate transit duration
-            for n in range(len(self.lc_data)):
-                model = transit(self.lc_data[n]['time'], prior)
+            for n, lc in enumerate(self.lc_data):
+                night = prior.copy()
+                for key in self.local_lc_bounds[n]:
+                    night[key] = prior[f"local_{len(self.rv_data)+n}_{key}"]
+                model = transit(lc['time'], night)
                 tmask = model < 1
                 dt = np.diff(self.lc_data[n]['time']).mean()
                 duration = tmask.sum()*dt
@@ -644,7 +661,7 @@ class joint_fitter(glc_fitter):
         self.errors['T14'] = np.std(transits)
 
         self.parameters['rprs2'] = self.parameters['rprs']**2
-        self.errors['rprs2'] = 2*self.parameters['rprs']*self.errors['rprs']
+        self.errors['rprs2'] = 2*self.parameters['rprs']*self.errors.get('rprs', 0.)
 
     def plot_rv_bestfit(self):
         fig, ax = plt.subplots(3,figsize=(10,11))

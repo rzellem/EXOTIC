@@ -104,6 +104,12 @@ from tenacity import retry, stop_after_delay
 # color, color_demosaicing
 from colour_demosaicing import demosaicing_CFA_Bayer_bilinear
 # ########## EXOTIC imports ##########
+try:  # PSF fit diagnostics
+    from .psf_diagnostics import diagnose_psf_parameters
+except ImportError:
+    from psf_diagnostics import diagnose_psf_parameters
+
+
 try:  # light curve numerics
     from .api.elca import lc_fitter, binner, transit, get_phase
 except ImportError:  # package import
@@ -1226,14 +1232,25 @@ def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weight
         model = psf_function(xv, yv, *pars)
         return (subarray - model).flatten()
 
+    used_bounded_fit = True
     try:
         res = least_squares(fcn2min, x0=[*pos, *init], bounds=[lo, up], jac='3-point', xtol=None, method='trf')
     except:
+        used_bounded_fit = False
         # Report low flux warning 
         plateStatus.lowFluxAmplitudeWarning(starIndex, pos[0], pos[1])
         log.debug(f"Warning: Measured flux amplitude is really low---are you sure there is a star at {np.round(pos, 2)}?")
 
         res = least_squares(fcn2min, x0=[*pos, *init], jac='3-point', xtol=None, method='lm')
+
+    # Check parameter bounds only for the bounded optimization.
+    if used_bounded_fit:
+        fit_warnings = diagnose_psf_parameters(res.x, lo, up)
+
+        if fit_warnings:
+            plateStatus.unreliablePSFFitWarning(
+                starIndex, pos[0], pos[1], fit_warnings
+            )
 
     # override psf fit results with weighted centroid
     if weightedcenter:

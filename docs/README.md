@@ -1,4 +1,5 @@
 - [Installation and Running](#installation-and-running)
+- [Calibration frames in EXOTIC Standard on Colab](#calibration-frames-in-exotic-standard-on-colab)
 - [Requirements](#requirements)
 - [Sample Data and Outputs](#sample-data-and-outputs)
 - [How to Run EXOTIC with the Sample Data Locally on your Computer](#how-to-run-exotic-with-the-sample-data-locally-on-your-computer)
@@ -43,6 +44,39 @@ EXOTIC can run on a Windows, Macintosh, or Linux/Unix computer. You can also use
   - [Video](https://drive.google.com/file/d/1x0kl8WtpEw9wS0JInbjVWvdzuTc9TTvS/view)
 
 - Lastly, we offer these documents [in other languages](https://github.com/rzellem/EXOTIC/raw/main/Documentation/)
+
+## Calibration frames in EXOTIC Standard on Colab
+
+Select the folder containing the science images in the notebook. Put each
+kind of calibration in its own subfolder. For example, a MicroObservatory
+checkout with two science frames and one dark could look like this.
+
+```text
+EXOTIC/night/
+    light-001.FITS.gz
+    light-002.FITS.gz
+    darks/
+        dark-001.FITS.gz
+```
+
+Use `flats/` for flats and `biases/` for biases if you have them. Leave out
+folders for missing calibrations. If a checkout uses `cal/`, inspect its FITS
+headers first and put only dark exposures in `darks/`. Keep the original
+checkout intact. After changing folders, regenerate the initialization file
+or update its `Directory of Darks` entry. Use `null` to omit a directory.
+
+In a complete FITS reduction, EXOTIC uses the first science image's
+`TELESCOP` card to recognize Annie, Ben, Cecilia, Donald and Ed. Keep each
+telescope's science sequence in a separate run. For those telescopes EXOTIC
+skips darks with a missing or different telescope label and reports the
+skipped files. With no match it continues without dark subtraction. If the
+science telescope is missing or unrecognized, check the files manually.
+
+Matching names alone cannot establish detector compatibility. Also check the
+camera, binning, exposure time and temperature. For example, use a matching
+Cecilia dark for a Cecilia observation even if a Ben dark in the same checkout
+has the same exposure length. If no suitable dark is available, inspect the
+result carefully before using it for photometry.
 
 ## Requirements
 FITS files with a modern header including parameters for UT time, exposure time, WCS coordinations (optional) are required for EXOTIC.

@@ -1153,7 +1153,16 @@ def update_coordinates_with_proper_motion(info_dict, time_obs):
         'pm_dec': 'Proper Motion DEC (mas/yr)'
     }
 
-    missing_values = [parameter_names[key] for key in ['dist', 'pm_ra', 'pm_dec'] if info_dict.get(key, 0.0) == 0.0]
+    values = {}
+    missing_values = []
+    for key, label in parameter_names.items():
+        try:
+            value = float(info_dict.get(key))
+        except (TypeError, ValueError):
+            value = np.nan
+        if not np.isfinite(value) or (key == 'dist' and value <= 0):
+            missing_values.append(label)
+        values[key] = value
 
     if missing_values:
         missing_values = ", ".join(missing_values)
@@ -1169,9 +1178,9 @@ def update_coordinates_with_proper_motion(info_dict, time_obs):
         coord = SkyCoord(
             ra=info_dict['ra'] * u.deg,
             dec=info_dict['dec'] * u.deg,
-            distance=info_dict['dist'] * u.pc,
-            pm_ra_cosdec=info_dict['pm_ra'] * u.mas / u.yr,
-            pm_dec=info_dict['pm_dec'] * u.mas / u.yr,
+            distance=values['dist'] * u.pc,
+            pm_ra_cosdec=values['pm_ra'] * u.mas / u.yr,
+            pm_dec=values['pm_dec'] * u.mas / u.yr,
             frame="icrs",
             obstime=time_j2000
         )

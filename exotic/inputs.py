@@ -51,9 +51,11 @@ class Inputs:
 
         extension = 0
         hdr = fits.getheader(filename=self.info_dict['images'][0], ext=extension)
+        primary_telescope = hdr.get('TELESCOP')
         while hdr['NAXIS'] == 0:
             extension += 1
             hdr = fits.getheader(filename=self.info_dict['images'][0], ext=extension)
+        telescope = hdr.get('TELESCOP') or primary_telescope
 
         for key, value in list(self.params.items()):
             if key == 'elev':
@@ -73,6 +75,7 @@ class Inputs:
                 self.info_dict['flats'], self.info_dict['darks'], self.info_dict['biases'] = \
                     image_calibrations(self.info_dict['flats'], self.info_dict['darks'],
                                        self.info_dict['biases'], self.init_opt)
+                self.info_dict['darks'] = matching_mobs_darks(telescope, self.info_dict['darks'])
                 if not planet:
                     planet = planet_name(planet)
                 self.info_dict['demosaic_fmt'], self.info_dict['demosaic_out'] = \
@@ -293,6 +296,33 @@ def image_calibrations(flats_dir, darks_dir, biases_dir, init):
         biases_list = check_calibration(biases_dir, 'Biases')
 
     return flats_list, darks_list, biases_list
+
+
+def matching_mobs_darks(telescope, dark_files):
+    """Guard MicroObservatory checkouts against mixing different cameras (#1368).
+
+    Use the FITS telescope identity, never the zip member's name. Other sites
+    may intentionally reuse a camera on different telescopes.
+    """
+    telescope = str(telescope or '').strip()
+    if not dark_files or telescope.casefold() not in {'annie', 'ben', 'cecilia', 'donald', 'ed'}:
+        return dark_files
+
+    matched = []
+    for path in dark_files:
+        # A tile-compressed image may store TELESCOP in its image extension
+        # or only in the primary header. Do not decompress the pixel array.
+        with fits.open(path) as hdus:
+            header = next((hdu.header for hdu in hdus if hdu.header.get('NAXIS', 0)), hdus[0].header)
+            source = str(header.get('TELESCOP') or hdus[0].header.get('TELESCOP') or '').strip()
+        if source.casefold() == telescope.casefold():
+            matched.append(path)
+        else:
+            log_info(f"Skipping {Path(path).name}: dark TELESCOP={source or 'missing'}, "
+                     f"science TELESCOP={telescope}.", warn=True)
+    if not matched:
+        log_info(f"No matching darks for {telescope}. Continuing without dark subtraction.", warn=True)
+    return matched
 
 
 def check_calibration(directory, image_type):

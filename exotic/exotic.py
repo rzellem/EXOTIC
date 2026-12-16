@@ -25055,6 +25055,7 @@ def _save_master_calibration_frame(
     input_count,
     combined_count,
     science_dir=None,
+    telescope=None,
 ):
     """Persist and co-locate a master calibration image with the science frames."""
     if master is None or (not save_dir and not science_dir):
@@ -25068,6 +25069,8 @@ def _save_master_calibration_frame(
     header["CALTYPE"] = calibration_type.upper()
     header["NINPUT"] = int(input_count)
     header["NCOMBINE"] = int(combined_count)
+    if telescope:
+        header["TELESCOP"] = telescope
     header.add_comment("EXOTIC disk-backed calibration-frame median product")
     fits.writeto(
         output_path,
@@ -25135,10 +25138,15 @@ def process_dark_frames(dark_files, master_bias=None, save_dir=None, science_dir
     scale_by_exposure = calibration_frame_available(master_bias)
     bias = np.asarray(master_bias, dtype=CALIBRATION_STACK_DTYPE) if scale_by_exposure else None
     dark_medians = []
+    dark_telescopes = []
 
     def dark_stream():
         for dark_file in dark_files:
             dark_data, dark_header = fits.getdata(dark_file, header=True)
+            telescope = dark_header.get('TELESCOP')
+            if not telescope and dark_header.get('XTENSION'):
+                telescope = fits.getheader(dark_file, ext=0).get('TELESCOP')
+            dark_telescopes.append(str(telescope or '').strip())
             dark_data = np.asarray(dark_data, dtype=CALIBRATION_STACK_DTYPE)
             if scale_by_exposure:
                 dark_exposure = require_positive_calibration_exposure(
@@ -25174,6 +25182,8 @@ def process_dark_frames(dark_files, master_bias=None, save_dir=None, science_dir
             selected_indices.append(frame_index)
 
         master_dark = _chunked_calibration_median(stack, selected_indices, frame_shape)
+        # Retain provenance for subsequent runs, but never label a mixed master.
+        sources = {dark_telescopes[i].casefold(): dark_telescopes[i] for i in selected_indices}
         _save_master_calibration_frame(
             master_dark,
             save_dir,
@@ -25181,6 +25191,7 @@ def process_dark_frames(dark_files, master_bias=None, save_dir=None, science_dir
             len(dark_files),
             len(selected_indices),
             science_dir=science_dir,
+            telescope=next(iter(sources.values())) if len(sources) == 1 else None,
         )
         return master_dark
     finally:

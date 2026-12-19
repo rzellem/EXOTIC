@@ -48,3 +48,27 @@ This is an explicit user instruction from 2026-12-13.
   Check the affected paths with SciPy imports blocked, including worker
   processes. A local installation does not make SciPy an available runtime
   dependency.
+
+## Keep system paths out of console output
+
+This is an explicit user instruction from 2026-12-16. Console output is
+forwarded to the web.
+
+- Never put local or network filesystem locations in console output, web
+  console messages, or logs forwarded to the web. This covers stdout, stderr,
+  startup messages, warnings, errors, exceptions, and subprocess output.
+- When identifying a file, show only its filename. A recognized calibration
+  temperature band can be shown separately. Refer to folders by their
+  purpose without printing their locations.
+- Review exceptions, tracebacks, and command lines for absolute or relative
+  filesystem paths before displaying or forwarding them.
+
+## Do not use remote desktop or remote access tools
+
+- Never use RustDesk, TeamViewer, AnyDesk, Chrome Remote Desktop (Google
+  Remote Desktop), SSH, or any other remote desktop or remote access tool
+  for any task. This includes opening saved connections or existing sessions,
+  viewing or controlling remote desktops, reading logs or consoles, entering
+  commands, transferring files, and changing session settings.
+- Requests to investigate failures, inspect logs, or work on a server do not
+  authorize use of these tools.

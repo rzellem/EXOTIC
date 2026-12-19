@@ -14,9 +14,8 @@ For an initialization file, add this to its existing `optional_info` object:
 Unattended candidate runs enable the estimator automatically when this setting
 is absent, including unattended override (`-ov`) runs. They never stop to ask.
 An explicit `false` disables the estimator without prompting. Interactive runs
-offer the choice when the setting is absent; `true` selects it directly,
-including interactive override runs. Normal confirmed-planet catalogue runs
-retain their existing behaviour.
+offer the choice when the setting is absent. Setting it to `true` selects it
+directly, including interactive override runs.
 
 EXOTIC sends the candidate name, coordinates and current planetary parameters to
 `https://archive.nextastro.org/api/candidate_parameters`. It preserves supplied
@@ -32,9 +31,30 @@ console and the local `working_artifacts/NextAstroCandidateParameters.json`
 report. Starting approximations and their widths are not measurements. For
 example, without better information the starting radius ratio is 0.15 ± 0.125,
 a/Rs is 20 ± 15, inclination is 85 ± 20 degrees, and effective temperature is
-5500 ± 200 K. These are the existing Archive setup values, not a stellar fit.
+5500 K with EXOTIC's default uncertainty of ±100 K.
 Period and transit epoch have no invented defaults; unresolved values still
 need input. Missing catalogue timing standards remain unknown.
+
+## Host-star temperature and surface gravity
+
+Before computing limb darkening, EXOTIC checks the effective temperature,
+surface gravity (log g) and both sides of each uncertainty. For missing or
+zero entries it asks the same NextAstro Archive endpoint for catalogue or
+Gaia DR4 estimates. This also works on confirmed planets and in Colab step 3b.
+The lookup sends the planet name, target coordinates and available temperature
+and gravity inputs. It preserves each nonzero input and accepts uncertainties
+that Archive associates with the selected stellar value. Zero metallicity
+and eccentricity remain valid.
+
+EXOTIC skips the extra request if the candidate estimator already ran,
+you declined it, or you set `use_nextastro_candidate_estimator` to `false`.
+If a side remains unavailable, EXOTIC uses +100 K or −100 K for temperature
+and +0.1 dex or −0.1 dex for log g. Each warning gives the field, signed
+value, units and source. These defaults apply only to uncertainties. Supply
+any unresolved central values in `inits.json`. The reduction leaves that
+file unchanged.
+
+## Candidate orbital estimates
 
 Before using a fixed a/Rs guess, Archive calculates
 `a/Rs = (G M_star P^2 / (4 pi^2))^(1/3) / R_star` from the supplied/catalogue

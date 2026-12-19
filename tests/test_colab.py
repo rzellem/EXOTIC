@@ -209,6 +209,17 @@ def test_fix_planetary_params_preserves_timing_metadata(monkeypatch, standard, r
     assert capsys.readouterr().out == ''
 
 
+def test_colab_leaves_zero_stellar_errors_for_reduction_without_crash_warning(monkeypatch, capsys):
+    colab = import_colab(monkeypatch)
+    parameters = _qatar2_parameters()
+    for quantity in ('Star Effective Temperature', 'Star Surface Gravity'):
+        for side in ('+', '-'):
+            parameters[f'{quantity} ({side}) Uncertainty'] = 0
+    fragment = colab.fix_planetary_params(parameters)
+    assert json.loads('{' + fragment + '}')['planetary_parameters'] == parameters
+    assert 'crash' not in capsys.readouterr().out
+
+
 def test_timing_metadata_survives_colab_inits_file(monkeypatch, tmp_path):
     colab = import_colab(monkeypatch)
     parameters = _qatar2_parameters(reference='<a href="https://example.org/paper">Published epoch</a>')

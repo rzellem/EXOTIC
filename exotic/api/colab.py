@@ -66,7 +66,6 @@ import json
 import numpy as np
 import os
 import re
-from skimage.transform import downscale_local_mean
 # import subprocess
 
 try:
@@ -90,6 +89,7 @@ def display_image(filename):
     data = hdu[extension].data
     megapixel_factor = (data.shape[0])*(data.shape[1])/1000000.0
     if megapixel_factor > 5:
+      from skimage.transform import downscale_local_mean
       print(f"Downsampling image because it has {megapixel_factor} megapixels.")
       image_downscaled = downscale_local_mean(data, (2, 2)).astype(int)
       data = image_downscaled
@@ -491,6 +491,10 @@ def fix_planetary_params (p_param_dict):
   }
   for param in p_param_dict.keys():
     if param in metadata_fields or param == "Argument of Periastron (deg)":
+      continue
+    # Keep these missing until the reduction can query NextAstro and report
+    # the actual value used. They do not require a manual edit before step 3b.
+    if param.startswith(("Star Effective Temperature (", "Star Surface Gravity (")) and param.endswith(" Uncertainty"):
       continue
     val = p_param_dict[param]
     if val is None or val == 0.0 or np.isnan(float(val)):

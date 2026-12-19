@@ -143,10 +143,12 @@ except ImportError:
     from api.bad_pixels import prepare_reference as prepare_bad_pixel_reference, repair_frame as repair_detector_pixels
 try:  # light curve numerics
     from .api.elca import lc_fitter, transit, get_phase, solve_flux_baseline
-    from .pier_flip import find_pier_flips, normalize_pier_side, photometry_scatter, pier_flip_midpoints, pier_side_group
+    from .pier_flip import (find_pier_flips, normalize_pier_side, photometry_scatter,
+                            pier_flip_midpoints, pier_side_group, select_photometry_frames)
 except ImportError:  # package import
     from api.elca import lc_fitter, transit, get_phase, solve_flux_baseline
-    from pier_flip import find_pier_flips, normalize_pier_side, photometry_scatter, pier_flip_midpoints, pier_side_group
+    from pier_flip import (find_pier_flips, normalize_pier_side, photometry_scatter,
+                           pier_flip_midpoints, pier_side_group, select_photometry_frames)
 try:  # output files
     from inputs import (
         CALIBRATION_MASTER_FILENAME_VARIANTS,
@@ -154,6 +156,7 @@ try:  # output files
         Inputs,
         NEXTASTRO_GAIA_DISTPM_ENDPOINT,
         populate_missing_candidate_parameters,
+        repair_stellar_parameters,
         check_imaging_files,
         comparison_star_coords,
         target_star_coords,
@@ -165,6 +168,7 @@ except ImportError:  # package import
         Inputs,
         NEXTASTRO_GAIA_DISTPM_ENDPOINT,
         populate_missing_candidate_parameters,
+        repair_stellar_parameters,
         check_imaging_files,
         comparison_star_coords,
         target_star_coords,
@@ -16163,8 +16167,9 @@ def resolve_required_transit_ephemeris(planet_dict, archive_planet_dict=None, ar
     return resolved
 
 
-def repair_missing_planetary_numeric_values(parameters):
-    """Retain the existing numeric repairs without changing timing metadata."""
+def repair_missing_planetary_numeric_values(parameters, info_dict=None):
+    """Resolve host-star inputs before applying the remaining numeric repairs."""
+    repair_stellar_parameters(parameters, info_dict or {}, report=log_info)
     for key in parameters:
         if key in TRANSIT_ERROR_KEYS or is_ephemeris_metadata_key(key):
             continue
@@ -16173,11 +16178,8 @@ def repair_missing_planetary_numeric_values(parameters):
             parameters[key] = 0.8
             log_info("EXOTIC will override the Rp/Rs value.")
         if "Unc" in key:
-            if not parameters[key]:
-                log_info(f"Warning: {key} uncertainty is 0. Please use a non-zero value in inits.json", warn=True)
-                parameters[key] = 1
-            elif parameters[key] == 0 or np.isnan(parameters[key]):
-                log_info(f"Warning: {key} uncertainty is 0. Please use a non-zero value in inits.json", warn=True)
+            if not parameters[key] or np.isnan(parameters[key]):
+                log_info(f"Warning: {key} is missing or zero. Using 1.", warn=True)
                 parameters[key] = 1
         elif parameters[key] is None:
             log_info(f"Warning: {key} is None. Please use a numeric value in inits.json", warn=True)
@@ -32145,12 +32147,12 @@ def select_pier_flip_photometry(times, airmass, flips, psf_data, aper_data, aper
         if not np.any(take):
             return None
         by_side.append(select_pier_side_measurements(
-            times[take], airmass[take], {key: value[take] for key, value in psf_data.items()},
-            None if aper_data is None else {key: value[take] for key, value in aper_data.items()},
+            times[take], airmass[take], select_photometry_frames(psf_data, take),
+            None if aper_data is None else select_photometry_frames(aper_data, take),
             apers, annuli, comp_stars, sigma,
-            psf_flux_data={key: value[take] for key, value in psf_flux_data.items()},
-            psf_noise_data={key: value[take] for key, value in psf_noise_data.items()},
-            overexposed={key: value[take] for key, value in overexposed.items()},
+            psf_flux_data=select_photometry_frames(psf_flux_data, take),
+            psf_noise_data=select_photometry_frames(psf_noise_data, take),
+            overexposed=select_photometry_frames(overexposed, take),
             use_ensemble=use_ensemble, ensemble_keys=ensemble_keys,
             **selection_options,
         ))
@@ -37496,7 +37498,7 @@ def _main_impl():
                 demosaic_out, exotic_infoDict.get('demosaic_algorithm'),
             )
 
-        repair_missing_planetary_numeric_values(pDict)
+        repair_missing_planetary_numeric_values(pDict, exotic_infoDict)
 
         if fitsortext == 1:
             log_info("\n**************************"
@@ -39975,10 +39977,9 @@ def _main_impl():
             airmass = np.array(airMassList)[goodmask]
             exposure_times_seconds = np.asarray(exptimes, dtype=float)[goodmask]
             exptimes = exposure_times_seconds.tolist()
-            psf_data["target"] = psf_data["target"][goodmask]
-            psf_flux_data["target"] = psf_flux_data["target"][goodmask]
-            for key in list(psf_noise_data.keys()):
-                psf_noise_data[key] = psf_noise_data[key][goodmask]
+            psf_data = select_photometry_frames(psf_data, goodmask)
+            psf_flux_data = select_photometry_frames(psf_flux_data, goodmask)
+            psf_noise_data = select_photometry_frames(psf_noise_data, goodmask)
             if aper_data is not None:
                 for key in list(aper_data.keys()):
                     aper_data[key] = aper_data[key][goodmask]
@@ -39987,10 +39988,6 @@ def _main_impl():
                 key: np.asarray(mask, dtype=bool)[goodmask]
                 for key, mask in comp_overexposed_masks.items()
             }
-            for j in range(len(exotic_infoDict['comp_stars'])):
-                ckey = f"comp{j + 1}"
-                psf_data[ckey] = psf_data[ckey][goodmask]
-                psf_flux_data[ckey] = psf_flux_data[ckey][goodmask]
 
             psf_quality_diagnostics = []
             if use_psf_photometry:

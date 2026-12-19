@@ -8,6 +8,17 @@
   DLL and `build_info.json` with the source changes. Windows users load this
   binary directly from the checkout or wheel.
 
+## Provide prebuilt Windows dependency wheels
+
+- Keep compatible UltraNest wheels in `wheelhouse/` for standard Windows x64
+  CPython 3.12, 3.13, and 3.14 so users can install EXOTIC without Visual Studio
+  C++ Build Tools. Keep the Windows x64 SEP wheel for Python 3.14 while PyPI
+  has no compatible wheel. See the [Windows wheelhouse notes](wheelhouse/README.md).
+- When changing these dependencies or the Windows install procedure, verify
+  that pip selects a compatible wheel for each supported Python version on a
+  clean install. Include the TransitLab pre-release installer when checking
+  how Windows users receive the wheels.
+
 ## Keep the Colab wheel current
 
 - Whenever you change EXOTIC Python code, native code, or packaging inputs used
@@ -26,3 +37,14 @@
   not run.
 - Keep the wheel and manifest updates with the source changes. A rebuild does
   not authorize a push or a release. Push only when the user specifically asks.
+
+## Keep SciPy out of the code
+
+This is an explicit user instruction from 2026-12-13.
+
+- Do not import SciPy, add it as a dependency, or use a backend that loads
+  it indirectly. Replace existing SciPy imports when working on those paths.
+- Use the project's own numerical routines, NumPy or supported native code.
+  Check the affected paths with SciPy imports blocked, including worker
+  processes. A local installation does not make SciPy an available runtime
+  dependency.

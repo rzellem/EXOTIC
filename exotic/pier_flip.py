@@ -43,6 +43,11 @@ def pier_side_group(times, flip_midpoints):
     return np.searchsorted(flip_midpoints, times, side='right') % 2
 
 
+def select_photometry_frames(data, take):
+    """Slice every per-frame array together, including comparison off-frame flags."""
+    return {key: values[take] for key, values in data.items()}
+
+
 def photometry_scatter(times, target, comparison):
     """Robust point-to-point fractional scatter, insensitive to baseline and transit level."""
     good = np.isfinite(target) & np.isfinite(comparison) & (target > 0) & (comparison > 0)

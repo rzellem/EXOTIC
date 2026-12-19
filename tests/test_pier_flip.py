@@ -4,8 +4,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from exotic.api.elca import lc_fitter, transit
-from exotic.exotic import fit_profiled_flat_null_model, select_pier_flip_photometry
-from exotic.pier_flip import find_pier_flips, normalize_pier_side, pier_flip_midpoints
+from exotic.exotic import (
+    apply_comparison_star_off_frame_summary, comparison_star_off_frame_summary,
+    fit_profiled_flat_null_model, psf_quality_mask_for_key, select_pier_flip_photometry,
+)
+from exotic.pier_flip import (
+    find_pier_flips, normalize_pier_side, pier_flip_midpoints, select_photometry_frames,
+)
 from exotic.plots import mark_pier_flips
 
 
@@ -37,6 +42,36 @@ def test_pier_flip_uses_known_header_sides_and_preserves_axis_limits():
         assert 0.01 < axis.lines[-1].get_xdata()[0] < 0.011
     finally:
         plt.close(fig)
+
+
+def test_off_frame_flags_stay_with_retained_exposures_across_pier_flip():
+    times = 2461375.0 + np.arange(51) / 7200
+    flips = find_pier_flips([(times[24], 'West'), (times[25], 'East')])
+    rows = np.tile([250., 250., 100., 1.2, 1.2, 0., 100.], (times.size, 1))
+    psf_data = dict(target=rows, comp1=rows.copy())
+    off_frame = np.zeros(times.size, dtype=bool)
+    off_frame[[4, 17, 45]] = True
+    summary = comparison_star_off_frame_summary(
+        psf_data, ['comp1'], (500, 650), flagged_frame_map={'comp1': off_frame}, skip_rejection=True,
+    )
+    apply_comparison_star_off_frame_summary(psf_data, summary)
+
+    # Drop one flagged exposure and one unflagged exposure, both inside the series.
+    goodmask = np.ones(times.size, dtype=bool)
+    goodmask[[4, 34]] = False
+    times = times[goodmask]
+    psf_data = select_photometry_frames(psf_data, goodmask)
+    expected = off_frame[goodmask]
+    np.testing.assert_array_equal(psf_quality_mask_for_key(psf_data, 'comp1', len(times)), ~expected)
+
+    measurements, sides = select_pier_flip_photometry(
+        times, np.ones_like(times), flips, psf_data, None, None, None, [(250, 250)], 1.2,
+        psf_flux_data={'target': rows[goodmask], 'comp1': rows[goodmask]}, psf_noise_data={},
+        overexposed={}, use_psf=True, use_aperture=False,
+        exact=True, use_ensemble=False, allow_partial=False, skip_low_coverage=False, gain=1,
+    )
+    assert [side['measurement_count'] for side in sides] == [23, 24]
+    np.testing.assert_array_equal(np.isnan(measurements['reference']), expected)
 
 
 def test_pier_sides_keep_one_reference_with_separate_apertures():

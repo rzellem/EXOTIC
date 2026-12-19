@@ -7,11 +7,6 @@ from numpy import floor, log10
 from tenacity import retry, retry_if_exception_type, retry_if_result, \
     stop_after_attempt, wait_exponential
 
-try:
-    from api.plate_solution import is_false
-except ImportError:
-    from .api.plate_solution import is_false
-
 log = logging.getLogger(__name__)
 
 TRANSIT_ERROR_FIELDS = {
@@ -661,7 +656,7 @@ def _return_false_after_retries(retry_state):
 
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10),
-       retry=(retry_if_result(is_false) | retry_if_exception_type(requests.exceptions.RequestException)),
+       retry=(retry_if_result(lambda value: value is False) | retry_if_exception_type(requests.exceptions.RequestException)),
        retry_error_callback=_return_false_after_retries)
 def open_elevation(lat, long):
     try:

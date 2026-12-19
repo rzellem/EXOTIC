@@ -25,10 +25,6 @@ except ImportError:
         process_lat_long, find, open_elevation, nextastro_elevation, \
         parameter_uncertainty_sides, TRANSIT_ERROR_FIELDS
 try:
-    from .orbital_uncertainty import archive_orbital_records
-except ImportError:
-    from orbital_uncertainty import archive_orbital_records
-try:
     from animate import animate_toggle
 except ImportError:
     from .animate import animate_toggle
@@ -101,6 +97,11 @@ AAVSO_WAVELENGTH_UNIT_FACTORS_TO_NM = {
 NEXTASTRO_GAIA_DISTPM_ENDPOINT = 'https://archive.nextastro.org/single_star_gaia_distpm'
 NEXTASTRO_REQUEST_TIMEOUT = 30
 NEXTASTRO_CANDIDATE_ENDPOINT = 'https://archive.nextastro.org/api/candidate_parameters'
+STELLAR_FIELDS = {
+    # Units and signed fallback errors. There is no default measurement.
+    'teff': ('K', None), 'teffUncPos': ('K', 100.0), 'teffUncNeg': ('K', -100.0),
+    'logg': ('dex', None), 'loggUncPos': ('dex', 0.1), 'loggUncNeg': ('dex', -0.1),
+}
 CANDIDATE_NUMERIC_KEYS = (
     'pPer', 'pPerUnc', 'midT', 'midTUnc', 'rprs', 'rprsUnc', 'aRs', 'aRsUnc',
     'inc', 'incUnc', 'ecc', 'omega', 'teff', 'teffUncPos', 'teffUncNeg',
@@ -113,9 +114,93 @@ def candidate_parameter_missing(value):
     return is_blank_value(value) or str(value).strip().lower() in ('nan', 'inf', '-inf')
 
 
+def _needs_parameter(key, value):
+    # Zero is meaningful for other parameters, including metallicity and eccentricity.
+    if key in STELLAR_FIELDS:
+        return not coerce_finite_float(value)
+    return candidate_parameter_missing(value)
+
+
+def _request_nextastro_parameters(parameters, timeout):
+    response = requests.post(NEXTASTRO_CANDIDATE_ENDPOINT, json={'parameters': parameters}, timeout=timeout)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get('parameters'), dict):
+        raise ValueError('response does not contain candidate parameters')
+    if not isinstance(payload.get('sources'), dict):
+        payload['sources'] = {}
+    return payload
+
+
+def _fill_stellar_field(planet, key, payload, report, *, candidate=False):
+    unit, default = STELLAR_FIELDS[key]
+    source = payload.get('sources', {}).get(key)
+    source = source if isinstance(source, dict) else {}
+    kind = source.get('kind')
+    value = coerce_finite_float(payload.get('parameters', {}).get(key))
+    if value and kind in ('catalogue', 'gaia'):
+        origin = source.get('reference') or f'NextAstro {kind}'
+        if default is not None:
+            value = math.copysign(value, default)
+    elif default is not None:
+        value, origin = default, 'EXOTIC default'
+        if candidate:
+            # The candidate report records the widths EXOTIC actually adopted.
+            payload['sources'][key] = {'kind': 'approximation', 'reference': origin}
+    elif candidate and value and candidate_parameter_missing(planet.get(key)):
+        # Preserve the optional estimator's existing nominal starting values.
+        origin = f'NextAstro {kind or "unspecified"} ({source.get("reference", "source not supplied")})'
+    else:
+        if not candidate:
+            report(f'Warning: No host-star measurement available for {key}. Check inits.json.', warn=True)
+        return False
+    planet[key] = value
+    if candidate:
+        payload['parameters'][key] = value
+    number = f'{value:+.8g}' if default is not None else f'{value:.8g}'
+    report(f'Warning: {key} is missing or zero. Using {number} {unit} ({origin}).', warn=True)
+    return True
+
+
+def repair_stellar_parameters(planet, info, *, report):
+    """Fill only missing host-star inputs before the generic numeric repairs."""
+    if STELLAR_FIELDS.keys().isdisjoint(planet) and 'pName' not in planet and 'ra' not in planet:
+        return
+    missing = []
+    for key in STELLAR_FIELDS:
+        value = coerce_finite_float(planet.get(key))
+        if value:
+            planet[key] = value
+        else:
+            missing.append(key)
+    if not missing:
+        return
+
+    # Candidate auto-fill already queried this endpoint, or the user declined it.
+    payload = {}
+    enabled = coerce_boolean_config_value(info.get('use_nextastro_candidate_estimator'))
+    if not info.get('candidate_lookup_handled') and enabled is not False:
+        query = {}
+        if not candidate_parameter_missing(planet.get('pName')):
+            query['pName'] = str(planet['pName'])
+        ra, dec = radec_to_decimal_degrees(planet.get('ra'), planet.get('dec'))
+        if ra is not None:
+            query.update(ra=ra, dec=dec)
+        if query:
+            # Archive returns errors for the selected central value. Omit zero
+            # placeholders because the API otherwise treats them as supplied.
+            query.update({key: planet[key] for key in STELLAR_FIELDS if key not in missing})
+            try:
+                payload = _request_nextastro_parameters(query, NEXTASTRO_REQUEST_TIMEOUT)
+            except (requests.RequestException, ValueError) as exc:
+                report(f'Warning: NextAstro host-star lookup failed ({exc}).', warn=True)
+    for key in missing:
+        _fill_stellar_field(planet, key, payload, report)
+
+
 def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interactive_run=False):
     """Offer auto-fill interactively; default it on for unattended candidates."""
-    if not any(candidate_parameter_missing(planet_dict.get(key))
+    if not any(_needs_parameter(key, planet_dict.get(key))
                for key in CANDIDATE_NUMERIC_KEYS + ('ra', 'dec', 'sName')):
         return set()
     configured = info_dict.get('use_nextastro_candidate_estimator')
@@ -129,12 +214,14 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
                      'and labelled starting approximations. Existing inputs are preserved.')
             enabled = user_input('Auto-fill missing candidate parameters from NextAstro? (y/n): ',
                                  type_=str, values=['y', 'n']) == 'y'
+    info_dict['candidate_lookup_handled'] = True
     if enabled is not True:
         return set()
 
     parameters = {}
     for key in CANDIDATE_NUMERIC_KEYS:
-        parameters[key] = coerce_finite_float(planet_dict.get(key))
+        value = coerce_finite_float(planet_dict.get(key))
+        parameters[key] = None if key in STELLAR_FIELDS and value == 0 else value
     for key, _ in TRANSIT_ERROR_FIELDS.values():
         for suffix in ('Neg', 'Pos'):
             value = coerce_finite_float(planet_dict.get(key + suffix))
@@ -154,12 +241,7 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
     parameters['ra'] = radec_to_decimal_degrees(ra, 0)[0] if not candidate_parameter_missing(ra) else None
     parameters['dec'] = radec_to_decimal_degrees(0, dec)[1] if not candidate_parameter_missing(dec) else None
     try:
-        response = requests.post(NEXTASTRO_CANDIDATE_ENDPOINT, json={'parameters': parameters},
-                                 timeout=(16, 512))  # Same network allowance as the NEA client.
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or not isinstance(payload.get('parameters'), dict):
-            raise ValueError('response does not contain candidate parameters')
+        payload = _request_nextastro_parameters(parameters, (16, 512))  # Same allowance as the NEA client.
         suggestions = payload['parameters']
         for key, value in suggestions.items():
             if key in CANDIDATE_NUMERIC_KEYS + ('ra', 'dec') and coerce_finite_float(value) is None:
@@ -170,7 +252,11 @@ def populate_missing_candidate_parameters(planet_dict, info_dict, *, non_interac
 
     filled = set()
     for key in CANDIDATE_NUMERIC_KEYS + ('ra', 'dec', 'pName', 'sName'):
-        if candidate_parameter_missing(planet_dict.get(key)) and not candidate_parameter_missing(suggestions.get(key)):
+        if _needs_parameter(key, planet_dict.get(key)) and not candidate_parameter_missing(suggestions.get(key)):
+            if key in STELLAR_FIELDS:
+                if _fill_stellar_field(planet_dict, key, payload, log_info, candidate=True):
+                    filled.add(key)
+                continue
             planet_dict[key] = (coerce_finite_float(suggestions[key])
                                 if key in CANDIDATE_NUMERIC_KEYS + ('ra', 'dec') else suggestions[key])
             filled.add(key)
@@ -1125,6 +1211,10 @@ class Inputs:
                     orbit.update({column: planet_dict.get(key), column + 'err1': upper,
                                   column + 'err2': lower, column + 'lim': limit if limit not in (None, '') else 0})
             if orbit:
+                try:
+                    from .orbital_uncertainty import archive_orbital_records
+                except ImportError:
+                    from orbital_uncertainty import archive_orbital_records
                 self.info_dict['orbital_constraints'] = archive_orbital_records([orbit])
         epoch_key = input_ephemeris_epoch_key(data['planetary_parameters'])
         if epoch_key is not None:

@@ -295,7 +295,7 @@ def img_time_bjd_tdb(hdr, p_dict, info_dict):
         bjd_time = julian_date(hdr, hdr_time, exp)
     return bjd_time
 
-def air_mass(hdr, ra, dec, lat, long, elevation, time):
+def air_mass(hdr, ra, dec, lat, long, elevation, time, *, warned_keys=None):
     """Scrapes or calculates the airmass at the time of when the image was taken.
     Airmass(X): X = sec(z), z = secant of the zenith angle (angle between zenith and star)
 
@@ -313,6 +313,10 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time):
         Longitude
     elevation : float
         Elevation/Altitude
+    time : float
+        Exposure time as a Julian date in UTC
+    warned_keys : set, optional
+        Header keys already reported in this reduction. Only warnings are shared.
 
     Returns
     -------
@@ -331,7 +335,12 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time):
                 return value
             if key == 'TELALT' and 0 < value <= 90:
                 return 1.0 / np.sin(np.deg2rad(value))
-        log_info(f"Ignoring invalid {key}={hdr[key]!r} for this exposure.", warn=True)
+        if warned_keys is None or key not in warned_keys:
+            message = f"Ignoring invalid {key}={hdr[key]!r} for this exposure."
+            if warned_keys is not None:
+                warned_keys.add(key)
+                message += f" Further invalid {key} warnings are suppressed for this run."
+            log_info(message, warn=True)
 
     # Recalculate only frames without a usable header measurement.
     if isinstance(lat, str) or isinstance(long, str):
@@ -2160,6 +2169,7 @@ def main():
                 tar_comp_dist[ckey] = np.zeros(2)
 
             # open files, calibrate, align, photometry
+            warned_airmass_keys = set()
             for i, fileName in enumerate(inputfiles):
                 plateStatus.setCurrentFilename(fileName)
                 hdul = fits.open(name=fileName, memmap=False, cache=False, lazy_load_hdus=False,
@@ -2171,8 +2181,9 @@ def main():
                     extension += 1
                     image_header = hdul[extension].header
 
-                airMassList.append(air_mass(image_header, pDict['ra'], pDict['dec'], exotic_infoDict['lat'], exotic_infoDict['long'],
-                                            exotic_infoDict['elev'], jd_times[i]))
+                airMassList.append(air_mass(image_header, pDict['ra'], pDict['dec'], exotic_infoDict['lat'],
+                                            exotic_infoDict['long'], exotic_infoDict['elev'], jd_times[i],
+                                            warned_keys=warned_airmass_keys))
 
                 exptimes.append(get_exp_time(image_header))
 

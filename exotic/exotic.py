@@ -381,6 +381,31 @@ def check_parameters(init_parameters, parameters):
 
 
 # --------PLANETARY PARAMETERS UI------------------------------------------
+def _usable_ars(value):
+    """Use the same lower bound as the archive's pl_ratdor check."""
+    if isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if np.isfinite(value) and value >= 1 else None
+
+
+def _fitting_ars(value, *, interactive=False):
+    """The fit holds a/Rs fixed, so it cannot recover a missing separation."""
+    ars = _usable_ars(value)
+    while ars is None and interactive:
+        answer = user_input("Enter the ratio of distance to stellar radius (a/Rs, finite and at least 1): ",
+                            type_=float)
+        if answer is None:  # user_input exhausted its retries
+            break
+        ars = _usable_ars(answer)
+    if ars is None:
+        raise ValueError("a/Rs must be finite and at least 1.")
+    return ars
+
+
 # Get the user's confirmation of values that will later be used in lightcurve fit
 def get_planetary_parameters(candplanetbool, userpdict, pdict=None):
     log_info("*******************************************")
@@ -463,6 +488,10 @@ def get_planetary_parameters(candplanetbool, userpdict, pdict=None):
                 continue
             if key in ('pName', 'sName'):
                 userpdict[key] = pdict[key]
+            if key == 'aRs' and _usable_ars(pdict[key]) is None:
+                # Never offer an unknown archive value for confirmation.
+                userpdict[key] = _fitting_ars(userpdict[key], interactive=True)
+                continue
             # Initialization planetary parameters match NEA
             if pdict[key] == userpdict[key]:
                 continue
@@ -1697,6 +1726,7 @@ def realTimeReduce(i, target_name, p_dict, info_dict, ax):
 
 
 def fit_lightcurve(times, tFlux, cFlux, airmass, ld, pDict, jd_times=None):
+    ars = _fitting_ars(pDict.get('aRs'))
     # remove outliers
     si = np.argsort(times)
     dt = np.mean(np.diff(np.sort(times)))
@@ -1737,7 +1767,7 @@ def fit_lightcurve(times, tFlux, cFlux, airmass, ld, pDict, jd_times=None):
     # -----LM LIGHTCURVE FIT--------------------------------------
     prior = {
         'rprs': pDict['rprs'],  # Rp/Rs
-        'ars': pDict['aRs'],  # a/Rs
+        'ars': ars,  # a/Rs
         'per': pDict['pPer'],  # Period [day]
         'inc': pDict['inc'],  # Inclination [deg]
         'u0': ld[0], 'u1': ld[1], 'u2': ld[2], 'u3': ld[3],  # limb darkening (nonlinear)
@@ -1995,6 +2025,15 @@ def main():
                     pDict = userpDict
         else:
             pDict = get_planetary_parameters(CandidatePlanetBool, userpDict, pdict=pDict)
+
+        # Validate the selected source before the generic None-to-zero conversion.
+        try:
+            pDict['aRs'] = _fitting_ars(pDict.get('aRs'), interactive=not (args.nasaexoarch or args.override))
+        except ValueError as exc:
+            message = f"{exc} Set 'Ratio of Distance to Stellar Radius (a/Rs)' in your initialization file."
+            if args.nasaexoarch:
+                message += " Replace --nasaexoarch with --override to use all file parameters."
+            raise SystemExit(message) from None
 
         # check for Nans + Zeros
         for k in pDict:

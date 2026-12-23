@@ -14,6 +14,12 @@ If you use any Exoplanet Watch data or in your publication, you are required to 
 
 If you make use of Exoplanet Watch in your work, please cite the papers [Zellem et al. 2020](https://ui.adsabs.harvard.edu/abs/2020PASP..132e4401Z/abstract) and [Pearson et al. 2022](https://ui.adsabs.harvard.edu/abs/2022AJ....164..178P/abstract) and include the following standard acknowledgment in any published material that makes use of Exoplanet Watch data: **“This publication makes use of data products from Exoplanet Watch, a citizen science project managed by NASA's Jet Propulsion Laboratory on behalf of NASA's Universe of Learning. This work is supported by NASA under award number NNX16AC65A to the Space Telescope Science Institute, in partnership with Caltech/IPAC, Center for Astrophysics|Harvard & Smithsonian, and NASA Jet Propulsion Laboratory."**
 
+## [Time a single WASP-43 b transit from public images](wasp43_timing/README.md)
+
+Measure a full transit from 179 Las Cumbres Observatory exposures. Check the effect of
+comparison stars, aperture radius and correlated noise on the midpoint, then repeat
+the timing test with individual TESS transits.
+
 ## [Fit a transit light curve](single_transit/transit_fit_example.py)
 
 Start from a photometric timeseries and derive transit parameters like planetary radius, inclination and mid-transit time. Optimized in a Bayesian framework ([Ultranest](https://johannesbuchner.github.io/UltraNest/index.html)) with posteriors to assess degeneracies and uncertainties.

@@ -95,4 +95,11 @@ class Profile:
             stats[f"block{minutes}_s"] = error
             errors.append(error)
         stats["error_s"] = max(errors)
+        # A separate stress test preserves the full residual sequence, but
+        # joins the ends artificially. These shifts are not independent draws.
+        rotations = fit + np.stack([np.roll(resid, k) for k in range(len(y))])
+        rotated, _ = self.scan(rotations)
+        shifts = abs(SHIFTS[rotated] - SHIFTS[i])
+        stats["rotations_within_30"] = int(np.count_nonzero(shifts <= 30))
+        stats["rotation_p95_s"] = np.quantile(shifts, 0.95)
         return stats

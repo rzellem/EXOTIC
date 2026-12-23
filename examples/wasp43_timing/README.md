@@ -2,7 +2,7 @@
 
 How well can one night constrain a transit midpoint? With **179 public Las Cumbres Observatory (LCO) exposures** from 2026-03-12 UTC, a six-star comparison gave **2461111.74138472 BJD TDB with an estimated uncertainty of 28 seconds**. The fitted time is 16 seconds later than the [ExoClock IV](https://doi.org/10.3847/1538-4365/ae3238) prediction.
 
-The 28 seconds describe precision conditional on the transit model and noise tests below. The true midpoint is unknown. Agreement with an ephemeris alone cannot establish absolute accuracy.
+The 28 seconds describe precision conditional on the transit model and noise tests below. **Varying the assumed shape gave estimates from 26 to 36 s.** The true midpoint is unknown. Agreement with an ephemeris alone cannot establish absolute accuracy.
 
 This example uses EXOTIC's native, exposure-integrated [Claret transit model](../../exotic/api/limbdarkfast_cpp.py) with an explicit aperture extraction and timing fit. It runs independently of the complete reduction and UltraNest. It illustrates the comparison choice discussed in [#1429](https://github.com/rzellem/EXOTIC/issues/1429). The LCO pixels are calibrated floats, so these results do not measure the integer-sky effect in [#1453](https://github.com/rzellem/EXOTIC/issues/1453).
 
@@ -31,8 +31,11 @@ The [LCO sequence](https://archive-api.lco.global/frames/?request_id=4131248&red
 | Each reference alone | −28 to +32 | 28 to 38 |
 | Replace time slope with airmass | +16 | 28 |
 | Change limb darkening and orbital scale | +22 | 28 |
+| Wider nine-shape sensitivity test | +8 to +26 | 26 to 36 |
 
 The six-star fit had 0.286% residual scatter and a 2.745% fitted dip. The comparison-star sensitivity is separate from the statistical estimate. All reductions use the same exposures. They are one observation.
+
+Two further checks show why a 30 s target needs qualification. In an exploratory grid, vary the linear term of the quadratic limb-darkening law over 0.20, 0.40 and 0.60 and a/R★ over 4.81, 4.867 and 4.92. These are sensitivity cases, without probability weights. Also rotate the primary residual sequence through all offsets, add it back to the model and refit. In 122 of 179 rotations the midpoint stayed within 30 s. The 95th percentile displacement was 52 s. These rotations preserve longer patterns but artificially join the two ends of the night and reuse the same residuals.
 
 As a control, six other stars in the same images had fitted dips below 0.10% before injection. After extraction, insert an alternate-shape transit into each control at 15 offsets from −420 to +420 s. **82 of 90** recoveries were within 30 s. The six median absolute errors were 14, 26, 8, 6, 12 and 10 s. The largest miss was 42 s. Reusing a star at different offsets reuses its noise. This checks the timing fit on real noise without validating every step of image extraction.
 

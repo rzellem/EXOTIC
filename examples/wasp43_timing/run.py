@@ -92,7 +92,7 @@ def ground(directory, out):
 
     def run(label, values=y, profile=primary, repeats=1000):
         result = profile.measure(values, repeats=repeats)
-        fits.append(dict(case=label, mid_bjd_tdb=pred + result["offset_s"] / DAY, **result))
+        fits.append(dict(case=label, n=len(t), mid_bjd_tdb=pred + result["offset_s"] / DAY, **result))
 
     run("primary")
     run("more resamples", repeats=10000)
@@ -103,6 +103,10 @@ def ground(directory, out):
         run("only " + ids[j], curve(indices=[j]))
     run("airmass", profile=Profile(t, 60, 0.40, trend=airmass))
     run("alternate shape", profile=Profile(t, 60, 0.55, ars=4.89))
+    # Illustrative sensitivity grid. Do not select a shape by its reported precision.
+    for linear in (0.20, 0.40, 0.60):
+        for scale in (4.81, 4.867, 4.92):
+            run(f"u={linear} a/Rs={scale}", profile=Profile(t, 60, linear, ars=scale))
     save(out / "fits.csv", fits)
 
     # Place transits into separate stars after photometry. Offsets reuse the
@@ -131,6 +135,8 @@ def ground(directory, out):
     print(
         f"LCO midpoint {fits[0]['mid_bjd_tdb']:.8f} BJD_TDB, estimated +/- {fits[0]['error_s']:.0f} s"
     )
+    errors = [r["error_s"] for r in fits if r["case"].startswith("u=")]
+    print(f"Estimated uncertainty across the shape grid: {min(errors):.0f} to {max(errors):.0f} s")
 
 
 def main():

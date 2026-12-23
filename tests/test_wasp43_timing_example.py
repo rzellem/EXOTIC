@@ -17,6 +17,8 @@ def test_timing_recovers_both_signs_with_free_slope():
         assert abs(result["offset_s"] - shift) <= 2
         assert 2.4 < result["depth_pct"] < 3
         assert result["error_s"] >= result["profile_s"]
+        assert result["rotations_within_30"] == len(t)
+        assert result["rotation_p95_s"] <= 2
 
 
 def test_timing_has_no_forced_midpoint():

@@ -16017,10 +16017,10 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time, *, warned_keys=None):
         Right Ascension
     dec : float
         Declination
-    lat : float
-        Latitude
-    long : float
-        Longitude
+    lat : float or str
+        Latitude in decimal degrees
+    long : float or str
+        Longitude in decimal degrees
     elevation : float
         Elevation/Altitude
     time : float
@@ -16039,6 +16039,10 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time, *, warned_keys=None):
             lat, long = float(lat), float(long)
         pointing = SkyCoord(f"{ra} {dec}", unit=(u.deg, u.deg), frame='icrs')
 
+        # FITS site-coordinate lookups can return signed decimal strings.
+        lat, long = float(lat), float(long)
+        if not np.isfinite([lat, long]).all():
+            raise ValueError("Observatory latitude and longitude must be finite for airmass calculation.")
         location = EarthLocation.from_geodetic(lat=lat * u.deg, lon=long * u.deg, height=elevation)
         time = Time(time, format='jd', scale='utc', location=location)
         with earth_orientation_context(time, logger=log):

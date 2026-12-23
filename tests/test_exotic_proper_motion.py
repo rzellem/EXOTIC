@@ -8827,7 +8827,9 @@ def _run_main_until_vertical_flux_bound(
          target_dec=20.0,
          ephemeris_overrides=None,
          expected_ephemeris=None,
-         expected_error=None):
+         expected_error=None,
+         archive_separation=Ellipsis,
+         expected_ars=None):
     import exotic.exotic as exotic_module
 
     class BoundReached(Exception):
@@ -8879,6 +8881,8 @@ def _run_main_until_vertical_flux_bound(
     }
     if ephemeris_overrides:
         user_pdict.update(ephemeris_overrides)
+    if archive_separation is not Ellipsis:
+        nasa_result = ("Test Planet b", False, dict(user_pdict, aRs=archive_separation))
     exotic_info = {
         "save": tmp_path,
         "prered_file": prered_file,
@@ -8890,6 +8894,10 @@ def _run_main_until_vertical_flux_bound(
     }
     if disable_vertical_flux_normalization is not Ellipsis:
         exotic_info["disable_vertical_flux_normalization"] = disable_vertical_flux_normalization
+    if ephemeris_overrides and "aRs" in ephemeris_overrides:
+        # Exercise only the selected inputs, without an external candidate lookup.
+        exotic_info["use_nextastro_candidate_estimator"] = False
+        user_pdict["midTStandard"] = "BJD_TDB"
 
     args = types.SimpleNamespace(
         multiprocess_transformations=None,
@@ -8899,7 +8907,7 @@ def _run_main_until_vertical_flux_bound(
         prereduced=str(tmp_path / "inits.json"),
         photometry=None,
         override=override,
-        nasaexoarch=False,
+        nasaexoarch=archive_separation is not Ellipsis,
         non_interactive_run=True,
         use_nextastro_astrometry=False,
         use_nextastro_variability_server=False,
@@ -8938,6 +8946,8 @@ def _run_main_until_vertical_flux_bound(
 
     def fake_apply_vertical_flux_normalization_bound(prior, bounds, flux_values, disabled):
         captured["disabled"] = disabled
+        if expected_ars is not None:
+            assert prior['ars'] == pytest.approx(expected_ars, abs=.01)
         if expected_ephemeris is not None:
             assert prior['per'] == pytest.approx(expected_ephemeris['pPer'])
             assert prior['tmid'] == pytest.approx(expected_ephemeris['midT'])
@@ -9019,6 +9029,31 @@ def test_main_prereduced_stops_before_fitting_when_required_ephemeris_cannot_be_
         nasa_result=("Test Planet b", False, {'pPer': np.nan, 'midT': None}),
         ephemeris_overrides={'pPer': None, 'midT': 0.0},
         expected_error=r"Cannot start EXOTIC reduction.*pPer.*midT",
+    )
+
+
+@pytest.mark.parametrize("value", [None, np.nan, np.inf, -1., 0., .5, "bad", True])
+def test_main_prereduced_rejects_invalid_ars_override(monkeypatch, tmp_path, value):
+    _run_main_until_vertical_flux_bound(
+        monkeypatch, tmp_path, ephemeris_overrides={"aRs": value},
+        expected_error=r"a/Rs.*initialization file",
+    )
+
+
+def test_main_prereduced_missing_archive_ars_stops_before_fit(monkeypatch, tmp_path):
+    _run_main_until_vertical_flux_bound(
+        monkeypatch, tmp_path, override=False, archive_separation=np.nan,
+        ephemeris_overrides={"aRs": 9.2}, expected_error=r"a/Rs.*--override",
+    )
+
+
+@pytest.mark.parametrize("initial,archive,expected", [
+    ("9.2", Ellipsis, 9.2), (1., Ellipsis, 1.), (None, 8., 8.), (None, 11.22, 11.22),
+])
+def test_main_prereduced_uses_selected_ars(monkeypatch, tmp_path, initial, archive, expected):
+    _run_main_until_vertical_flux_bound(
+        monkeypatch, tmp_path, override=archive is Ellipsis, archive_separation=archive,
+        ephemeris_overrides={"aRs": initial}, expected_ars=expected,
     )
 
 

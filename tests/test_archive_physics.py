@@ -1,5 +1,6 @@
 """Archive values must survive missing fields in other columns (#1396)."""
 import json
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -7,6 +8,7 @@ import pytest
 from astropy import constants as const
 from astropy import units as u
 
+from exotic import exotic as reduction
 from exotic.api.nea import NASAExoplanetArchive
 from exotic.exotic import update_coordinates_with_proper_motion
 
@@ -87,3 +89,28 @@ def test_missing_motion_is_not_a_measured_zero_in_archive_cache(tmp_path, monkey
     archive._get_params(record)
     assert archive.pl_dict["aRs"] == pytest.approx(11.22, abs=.01)
     assert archive.pl_dict["rprs"] == pytest.approx(.15)
+
+
+def test_review_requests_a_number_instead_of_offering_nan(monkeypatch):
+    archive = dict(ra=10., dec=20., pName='Test b', sName='Test', aRs=np.nan)
+    answers = Mock(side_effect=['nan', 'inf', '0', '0.5', '9.2'])
+    monkeypatch.setattr('builtins.input', answers)
+    chosen = reduction.get_planetary_parameters(False, dict(archive, aRs=None), archive)
+    assert chosen['aRs'] == 9.2
+    assert all('a/Rs' in call.args[0] for call in answers.call_args_list)
+
+
+def test_review_keeps_valid_input_when_archive_separation_is_missing(monkeypatch):
+    archive = dict(ra=10., dec=20., pName='Test b', sName='Test', aRs=np.nan)
+    monkeypatch.setattr('builtins.input', lambda _: pytest.fail('Valid input already supplied'))
+    chosen = reduction.get_planetary_parameters(False, dict(archive, aRs=9.2), archive)
+    assert chosen['aRs'] == 9.2
+
+
+def test_direct_preliminary_fit_rejects_nan_separation(monkeypatch):
+    monkeypatch.setattr(reduction, 'lc_fitter', lambda *_a, **_k: pytest.fail('Invalid prior reached fit'))
+    row = parameters(pl_ratdor=None, st_mass=None)
+    times = np.array([2459998.99, 2459999.01])
+    with pytest.raises(ValueError, match='a/Rs'):
+        reduction.fit_lightcurve(times, np.ones(2), np.ones(2), np.ones(2), [.2, .1, .1, .1],
+                                 row, jd_times=times)

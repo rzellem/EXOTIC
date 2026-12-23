@@ -75,6 +75,32 @@ G = const.G.to(AU**3 / (const.M_sun * u.day**2))                    # AU^3 /(msu
 SA = lambda m, p: (G * m * p ** 2. / (4. * np.pi ** 2.)) ** (1. / 3.)  # Keplerian semi-major axis (au)
 
 
+def _finite(value, default=np.nan):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return value if np.isfinite(value) else default
+
+
+def _uncertainty(data, column, default=np.nan):
+    """Use both reported sides when possible, otherwise the single available side."""
+    plus = abs(_finite(data.get(column + 'err1')))
+    minus = abs(_finite(data.get(column + 'err2')))
+    if plus > 0 and minus > 0:
+        return np.sqrt(plus * minus)
+    return plus if plus > 0 else minus if minus > 0 else default
+
+
+def _scaled_separation(data):
+    """Kepler's third law with the catalog's solar units, neglecting planet mass."""
+    mass, period, radius = (_finite(data.get(key)) for key in ('st_mass', 'pl_orbper', 'st_rad'))
+    if not (mass > 0 and period > 0 and radius > 0):
+        return np.nan
+    axis = (const.GM_sun * mass * (period * u.day) ** 2 / (4 * np.pi ** 2)) ** (1 / 3)
+    return (axis / (radius * R_SUN)).decompose().value
+
+
 def result_if_max_retry_count(retry_state):
     pass
 
@@ -603,11 +629,11 @@ class NASAExoplanetArchive:
                             # permanent nans - require manual entry
                             if k == 'pl_orblper':  # omega
                                 default.loc[default.pl_name == i, k] = 0
+                            elif k in ('sy_pmra', 'sy_pmdec', 'sy_dist'):
+                                # A measured zero motion is distinct from missing metadata.
+                                continue
                             elif k == 'pl_ratdor':  # a/R*
-                                # Kepler's 3rd law
-                                semi = SA(ddata.st_mass.values[0], ddata.pl_orbper.values[0])
-                                default.loc[default.pl_name == i, k] = semi * AU / (
-                                        ddata.st_rad.values[0] * R_SUN)
+                                default.loc[default.pl_name == i, k] = _scaled_separation(ddata.iloc[0])
                             elif k == 'pl_orbincl':  # inclination
                                 default.loc[default.pl_name == i, k] = 90
                             elif k == "pl_orbeccen":  # eccentricity
@@ -642,55 +668,42 @@ class NASAExoplanetArchive:
 
     def _get_params(self, data):
         self.orbital_constraints = data.get('orbital_constraints') or archive_orbital_records([data])
-        # Initialize variables with default values
-        rprs = np.nan
-        rprserr = np.nan
-        rp = np.nan
-        rperr = np.nan
-        rs = np.nan
-        rserr = np.nan
+        # Missing measurements can be zero-filled during archive ingestion.
+        depth = _finite(data.get('pl_trandep'))
+        ratio = _finite(data.get('pl_ratror'))
         ratio_sides = None
-
-        # compute Rp/Rs
-        if 'pl_trandep' in data and data['pl_trandep'] is not None:
-            rprs = np.sqrt(data['pl_trandep'] / 100.)
+        if depth > 0:
+            rprs = np.sqrt(depth / 100.)
+            rprserr = _uncertainty(data, 'pl_trandep') / (200. * rprs)
             sides = positive_uncertainty_pair(data.get('pl_trandeperr2'), data.get('pl_trandeperr1'))
-            if sides is not None and rprs > 0:
+            if sides is not None:
                 lower, upper = sides
-                ratio_sides = (rprs - np.sqrt(max(0., (data['pl_trandep'] - lower) / 100.)),
-                               np.sqrt((data['pl_trandep'] + upper) / 100.) - rprs)
-                rprserr = np.sqrt(np.prod(sides)) / (200. * rprs)
-
-        elif 'pl_ratror' in data and data['pl_ratror'] is not None:
-            rprs = data['pl_ratror']
-            if data.get('pl_ratrorerr1') is not None and data.get('pl_ratrorerr2') is not None:
-                rprserr = np.sqrt(np.abs(data['pl_ratrorerr1'] * data['pl_ratrorerr2']))
+                ratio_sides = (rprs - np.sqrt(max(0., (depth - lower) / 100.)),
+                               np.sqrt((depth + upper) / 100.) - rprs)
+        elif ratio > 0:
+            rprs = ratio
+            rprserr = _uncertainty(data, 'pl_ratror')
             ratio_sides = positive_uncertainty_pair(data.get('pl_ratrorerr2'), data.get('pl_ratrorerr1'))
+        elif _finite(data.get('pl_radj')) > 0 and _finite(data.get('st_rad')) > 0:
+            rp = float(data['pl_radj']) * R_JUP.value
+            rs = float(data['st_rad']) * R_SUN.value
+            rperr = _uncertainty(data, 'pl_radj') * R_JUP.value
+            rserr = _uncertainty(data, 'st_rad') * R_SUN.value
+            rprs = rp / rs
+            rprserr = np.hypot(rperr / rs, rp * rserr / rs**2)
+            planet_sides = positive_uncertainty_pair(data.get('pl_radjerr2'), data.get('pl_radjerr1'))
+            star_sides = positive_uncertainty_pair(data.get('st_raderr2'), data.get('st_raderr1'))
+            if planet_sides is not None and star_sides is not None:
+                ratio_sides = tuple(np.hypot(dr * R_JUP.value / rs, rp * ds * R_SUN.value / rs**2)
+                                    for dr, ds in zip(planet_sides, reversed(star_sides)))
+        else:
+            rprs = rprserr = np.nan
 
-        # check if rprs is still 0 or nan
-        if np.isnan(rprs) or rprs <= 0.:
-
-            # compute with stellar and planetary radius
-            if 'pl_radj' in data and data['pl_radj'] is not None and 'st_rad' in data and data['st_rad'] is not None:
-                rp = data['pl_radj'] * R_JUP.value
-                rperr = np.sqrt(np.abs(data['pl_radjerr1'] * data['pl_radjerr2'])) * R_JUP.value
-                rs = data['st_rad'] * R_SUN.value if 'st_rad' in data and data['st_rad'] is not None else np.nan
-                rserr = np.sqrt(np.abs(data['st_raderr1'] * data['st_raderr2'])) * R_SUN.value if 'st_raderr1' in data and data['st_raderr1'] is not None else np.nan
-                if not np.isnan(rs) and not np.isnan(rp):
-                    rprserr = np.sqrt((rperr / rs) ** 2 + (-rp * rserr / rs ** 2) ** 2)
-                    rprs = rp / rs
-                    planet_sides = positive_uncertainty_pair(data.get('pl_radjerr2'), data.get('pl_radjerr1'))
-                    star_sides = positive_uncertainty_pair(data.get('st_raderr2'), data.get('st_raderr1'))
-                    if planet_sides is not None and star_sides is not None:
-                        ratio_sides = tuple(np.hypot(dr * R_JUP.value / rs, rp * ds * R_SUN.value / rs**2)
-                                            for dr, ds in zip(planet_sides, reversed(star_sides)))
-
-        # compute a/Rs
-        if 'pl_ratdor' not in data or data['pl_ratdor'] is None or data['pl_ratdor'] < 1.:
-            if 'pl_orbper' in data and data['pl_orbper'] is not None and 'st_rad' in data and data['st_rad'] is not None:
-                data['pl_ratdor'] = (data['pl_orbper'] / 365.) ** (2. / 3.) / (data['st_rad'] * R_SUN.to('au')).value
-            else:
-                print("WARNING: a/Rs could not be calculated due to missing or invalid orbital period or stellar radius.")
+        ars = _finite(data.get('pl_ratdor'))
+        if not np.isfinite(ars) or ars < 1:
+            ars = _scaled_separation(data)
+            if not np.isfinite(ars):
+                print("WARNING: a/Rs requires a positive period, stellar mass and stellar radius.")
 
         self.pl_dict = {
             'ra': float(data['ra']) if 'ra' in data and data['ra'] is not None else np.nan,
@@ -703,14 +716,14 @@ class NASAExoplanetArchive:
             'midTUnc': float(np.sqrt(np.abs(data['pl_tranmiderr1'] * data['pl_tranmiderr2']))) if 'pl_tranmiderr1' in data and 'pl_tranmiderr2' in data and data['pl_tranmiderr1'] is not None and data['pl_tranmiderr2'] is not None else np.nan,
             'rprs': float(rprs) if not np.isnan(rprs) else np.nan,
             'rprsUnc': float(rprserr) if not np.isnan(rprserr) else np.nan,
-            'aRs': float(data['pl_ratdor']) if 'pl_ratdor' in data and data['pl_ratdor'] is not None else np.nan,
-            'aRsUnc': float(np.sqrt(np.abs(data['pl_ratdorerr1'] * data['pl_ratdorerr2']))) if data.get('pl_ratdorerr1') is not None and data.get('pl_ratdorerr2') is not None else 0.1,
+            'aRs': ars,
+            'aRsUnc': _uncertainty(data, 'pl_ratdor', default=0.1),
             'inc': float(data['pl_orbincl']) if 'pl_orbincl' in data and data['pl_orbincl'] is not None else np.nan,
             'incUnc': float(np.sqrt(np.abs(data['pl_orbinclerr1'] * data['pl_orbinclerr2']))) if 'pl_orbinclerr1' in data and 'pl_orbinclerr2' in data and data['pl_orbinclerr1'] is not None and data['pl_orbinclerr2'] is not None else 0.1,
             'incUncPos': float(data['pl_orbinclerr1']) if data.get('pl_orbinclerr1') is not None else None,
             'incUncNeg': float(data['pl_orbinclerr2']) if data.get('pl_orbinclerr2') is not None else None,
-            'omega': float(data.get('pl_orblper') or 0),
-            'ecc': float(nominal_eccentricity(data.get('pl_orbeccen') or 0, self.orbital_constraints)),
+            'omega': _finite(data.get('pl_orblper'), 0.),
+            'ecc': float(nominal_eccentricity(_finite(data.get('pl_orbeccen'), 0.), self.orbital_constraints)),
             'teff': float(data['st_teff']) if 'st_teff' in data and data['st_teff'] is not None else np.nan,
             'teffUncPos': float(data['st_tefferr1']) if 'st_tefferr1' in data and data['st_tefferr1'] is not None else np.nan,
             'teffUncNeg': float(data['st_tefferr2']) if 'st_tefferr2' in data and data['st_tefferr2'] is not None else np.nan,

@@ -16134,7 +16134,7 @@ def _positive_finite_ephemeris_value(value):
         return None
     try:
         numeric_value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not np.isfinite(numeric_value) or numeric_value <= 0:
         return None
@@ -16248,6 +16248,26 @@ def repair_missing_planetary_numeric_values(parameters, info_dict=None):
 
 
 # --------PLANETARY PARAMETERS UI------------------------------------------
+def _usable_ars(value):
+    """Apply the archive's physical lower bound to the selected a/Rs."""
+    value = _positive_finite_ephemeris_value(value)
+    return value if value is not None and value >= 1 else None
+
+
+def _fitting_ars(value, *, interactive=False):
+    """Require a usable starting separation before building the fit bounds."""
+    ars = _usable_ars(value)
+    while ars is None and interactive:
+        answer = user_input("Enter the ratio of distance to stellar radius (a/Rs, finite and at least 1): ",
+                            type_=float)
+        if answer is None:
+            break
+        ars = _usable_ars(answer)
+    if ars is None:
+        raise ValueError("a/Rs must be finite and at least 1.")
+    return ars
+
+
 # Get the user's confirmation of values that will later be used in lightcurve fit
 def get_planetary_parameters(candplanetbool, userpdict, pdict=None, autofilled_keys=()):
     log_info("*******************************************")
@@ -16330,6 +16350,10 @@ def get_planetary_parameters(candplanetbool, userpdict, pdict=None, autofilled_k
                 continue
             if key in ('pName', 'sName'):
                 userpdict[key] = pdict[key]
+            if key == 'aRs' and _usable_ars(pdict.get(key)) is None:
+                # Do not offer an unknown archive value for confirmation.
+                userpdict[key] = _fitting_ars(userpdict[key], interactive=True)
+                continue
             # Initialization planetary parameters match NEA
             if pdict[key] == userpdict[key]:
                 continue
@@ -26938,6 +26962,7 @@ def fit_lightcurve(times, tFlux, cFlux, airmass, ld, pDict, jd_times=None,
                    comp_flux_error=None,
                    exposure_times_seconds=None,
                    gain_e_per_adu=None):
+    ars = _fitting_ars(pDict.get('aRs'))
     plot_time_range = np.asarray(times if plot_time_range is None else plot_time_range, dtype=float)
     prepared = prepare_lightcurve_fit_input_series(
         times,
@@ -26981,7 +27006,7 @@ def fit_lightcurve(times, tFlux, cFlux, airmass, ld, pDict, jd_times=None,
     # -----LM LIGHTCURVE FIT--------------------------------------
     prior = {
         'rprs': pDict['rprs'],  # Rp/Rs
-        'ars': pDict['aRs'],  # a/Rs
+        'ars': ars,  # a/Rs
         'per': pDict['pPer'],  # Period [day]
         'inc': pDict['inc'],  # Inclination [deg]
         'u0': ld[0], 'u1': ld[1], 'u2': ld[2], 'u3': ld[3],  # limb darkening (nonlinear)
@@ -37460,6 +37485,19 @@ def _main_impl():
             pDict = get_planetary_parameters(
                 CandidatePlanetBool, userpDict, pdict=pDict, autofilled_keys=candidate_autofilled_keys,
             )
+
+        # Check the selected source after candidate estimation and before errors
+        # are matched or the generic missing-number repair can substitute zero.
+        try:
+            pDict['aRs'] = _fitting_ars(
+                pDict.get('aRs'),
+                interactive=not (args.non_interactive_run or args.nasaexoarch or args.override),
+            )
+        except ValueError as exc:
+            message = f"{exc} Set 'Ratio of Distance to Stellar Radius (a/Rs)' in your initialization file."
+            if args.nasaexoarch and not args.override:
+                message += " Replace --nasaexoarch with --override to use all file parameters."
+            raise ValueError(message) from None
 
         if not (args.nasaexoarch and not args.override and file_cmd_opt == 2):
             preserve_selected_transit_errors(pDict, input_planet, None if args.override else archive_planet_dict)

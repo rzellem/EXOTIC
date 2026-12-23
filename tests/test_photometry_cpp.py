@@ -145,3 +145,59 @@ def test_custom_psf_keeps_the_requested_model(monkeypatch):
     data = custom(x, y, 27., 27., 500., 2., 2.1, .1, 100.)
     result = runtime.fit_centroid(data, [27., 27.], 0, psf_function=custom)
     np.testing.assert_allclose(result[:2], [27., 27.], atol=1e-6)
+
+
+@pytest.mark.parametrize('backend', ['python', 'cpp'])
+def test_sky_level_of_integer_pixels_is_not_rounded(monkeypatch, backend):
+    # Pixel noise near one count, as on MicroObservatory frames. A plain median
+    # is then always a whole or half count, off by up to 0.25-0.5 per pixel.
+    monkeypatch.setattr(runtime, '_PHOTOMETRY_BACKEND', backend)
+    rng = np.random.default_rng(1453)
+    errors = []
+    for level in np.linspace(500., 501., 21):
+        data = np.round(rng.normal(level, 1.4, (61, 61)))
+        errors.append(runtime.skybg_phot(data, 0, 30.2, 29.7, r=9., dr=10.)[0] - level)
+    assert np.max(np.abs(errors)) < .2
+    assert np.std(errors) < .08
+
+
+@pytest.mark.parametrize('backend', ['python', 'cpp'])
+def test_repaired_pixels_do_not_bring_the_rounding_back(monkeypatch, backend):
+    # Bad-pixel repair can leave a few half-count values among integer pixels.
+    monkeypatch.setattr(runtime, '_PHOTOMETRY_BACKEND', backend)
+    rng = np.random.default_rng(1453)
+    errors = []
+    for level in np.linspace(500., 501., 21):
+        data = np.round(rng.normal(level, 1.4, (61, 61)))
+        data[30, 41:44] += .5
+        errors.append(runtime.skybg_phot(data, 0, 30.2, 29.7, r=9., dr=10.)[0] - level)
+    assert np.std(errors) < .08
+
+
+@pytest.mark.parametrize('backend', ['python', 'cpp'])
+def test_sky_level_of_non_integer_pixels_is_the_plain_median(monkeypatch, backend):
+    monkeypatch.setattr(runtime, '_PHOTOMETRY_BACKEND', backend)
+    rng = np.random.default_rng(7)
+    data = np.round(rng.normal(500.3, 1.4, (61, 61))) + .25
+    sky = runtime.skybg_phot(data, 0, 30.2, 29.7, r=9., dr=10.)[0]
+    assert (2 * (sky - .25)) % 1 == pytest.approx(0., abs=1e-9)
+
+
+@pytest.mark.parametrize('backend', ['python', 'cpp'])
+def test_sky_level_of_a_flat_frame_is_exact(monkeypatch, backend):
+    monkeypatch.setattr(runtime, '_PHOTOMETRY_BACKEND', backend)
+    assert runtime.skybg_phot(np.full((61, 61), 500.), 0, 30., 30., r=9., dr=10.)[0] == 500.
+
+
+@pytest.mark.parametrize('values,weights,expected', [
+    ([10, 10, 10, 11], [1, 1, 1, 1], 10 - .5 + 2/3),
+    ([10, 11, 11, 11], [1, 1, 1, 1], 11 - .5 + 1/3),
+    ([10, 11], [1, 1], 10.5),
+    ([10, 10, 11], [.5, .5, 2], 10.75),
+    ([10.5, 11.5, 12.5], [1, 1, 1], 11.5),
+    ([10, 10, 20, 20], [1, 1, 1, 1], 15),
+    ([500, 501, 502], [1, 2.6e-16, 1], 500.5),
+    ([501, 501, 500, 505, 504, 503], [.7, .6, .4, .6, .3, .8], 502),
+])
+def test_median_within_integer_bin(values, weights, expected):
+    assert runtime.weighted_median_within_integer_bin(values, weights) == pytest.approx(expected)

@@ -24190,6 +24190,39 @@ def weighted_nanpercentile(values, weights, percentile):
     return float(np.interp(target, cumulative, values, left=values[0], right=values[-1]))
 
 
+def weighted_median_within_integer_bin(values, weights):
+    """Weighted median that is not rounded when the pixels are whole numbers.
+
+    A median of integer pixels can only be a whole or half count, which is a
+    large error when the pixel noise is about one count. Spread the pixels at
+    each count k evenly over k - 0.5 to k + 0.5, and return the level with half
+    of the weight below it. This assumes a step of one count between levels.
+    A few non-integer pixels, such as repaired bad pixels, join the nearest
+    bin. When they carry over 10% of the weight, return the plain median.
+    """
+    values = np.asarray(values, dtype=float).ravel()
+    weights = np.asarray(weights, dtype=float).ravel()
+    median = weighted_nanpercentile(values, weights, 50.0)
+    if not np.isfinite(median):
+        return median
+    valid = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
+    values, weights = values[valid], weights[valid]
+    total = float(np.sum(weights))
+    if np.sum(weights[values == np.floor(values)]) < 0.9 * total:
+        return median
+
+    levels, index = np.unique(np.floor(values + 0.5), return_inverse=True)
+    inside = np.bincount(index, weights=weights)
+    cumulative = np.cumsum(inside)
+    half = 0.5 * total
+    i = int(np.searchsorted(cumulative, half - 1e-12 * total))
+    if i + 1 < levels.size and cumulative[i] <= half + 1e-12 * total:
+        # Half of the weight ends exactly between two levels.
+        return float(0.5 * (levels[i] + levels[i + 1]))
+    below = cumulative[i - 1] if i else 0.0
+    return float(levels[i] - 0.5 + np.clip((half - below) / inside[i], 0.0, 1.0))
+
+
 def weighted_nanstd(values, weights):
     values = np.asarray(values, dtype=float).ravel()
     weights = np.asarray(weights, dtype=float).ravel()
@@ -24234,7 +24267,7 @@ def sigma_clipped_weighted_median(values, weights, sigma=3.0, max_iters=3, high_
         if not np.any(keep):
             return np.nan, np.nan
 
-    return weighted_nanpercentile(values[keep], weights[keep], 50.0), weighted_nanstd(values[keep], weights[keep])
+    return weighted_median_within_integer_bin(values[keep], weights[keep]), weighted_nanstd(values[keep], weights[keep])
 
 
 def psf_fwhm_from_sigma(sigma):

@@ -98,6 +98,21 @@ inline double percentile(const std::vector<Pixel>& p,double q) {
         prev=c;prevvalue=p[i].value;}
     return p.back().value;
 }
+// Median of pixels sorted by value, not rounded when the pixels are whole
+// numbers. Same method and limits as weighted_median_within_integer_bin.
+inline double sky_median(const std::vector<Pixel>& p) {
+    double med=percentile(p,.5);if(!std::isfinite(med))return med;
+    double total=0,whole=0;for(auto& a:p){total+=a.weight;if(a.value==std::floor(a.value))whole+=a.weight;}
+    if(whole<.9*total)return med;
+    double half=.5*total,tol=1e-12*total,below=0;
+    for(size_t i=0;i<p.size();){double level=std::floor(p[i].value+.5),inside=0;size_t j=i;
+        for(;j<p.size()&&std::floor(p[j].value+.5)==level;++j)inside+=p[j].weight;
+        double upto=below+inside;
+        if(j<p.size()&&std::abs(upto-half)<=tol)return .5*(level+std::floor(p[j].value+.5));
+        if(upto>=half-tol||j==p.size())return level-.5+std::max(0.,std::min(1.,(half-below)/inside));
+        below=upto;i=j;}
+    return med;
+}
 inline double scatter(const std::vector<Pixel>& p) {
     Matrix w,v;w.reserve(p.size());v.reserve(p.size());
     for(auto& a:p){w.push_back(a.weight);v.push_back(a.weight*a.value);}
@@ -126,7 +141,7 @@ inline void background(const double* image,int nx,int ny,int ox,int oy,double xc
     for(int i=0;i<iters&&!p.empty();++i){double med=percentile(sorted,.5),sd=scatter(p);
         if(!std::isfinite(med))return;if(!std::isfinite(sd)||sd<=0)break;
         double limit=med+sigma*sd;size_t before=p.size();trim(p,limit);trim(sorted,limit);if(p.size()==before)break;}
-    if(!p.empty()){out[0]=percentile(sorted,.5);out[1]=scatter(p);}
+    if(!p.empty()){out[0]=sky_median(sorted);out[1]=scatter(p);}
 }
 inline void aperture(const double* image,int nx,int ny,int ox,int oy,double xc,double yc,double r,bool center,double* out) {
     Mask mask(xc,yc,r,0,center);Matrix products(mask.weights.size());

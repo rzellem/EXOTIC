@@ -47,7 +47,7 @@ def joint_inputs():
                 ephemeris=ephemeris, individual_fit=False, verbose=False)
 
 
-def capture_joint_callbacks():
+def capture_joint_callbacks(inputs):
     callbacks = {}
 
     class Captured(BaseException):
@@ -61,20 +61,30 @@ def capture_joint_callbacks():
     joint.ReactiveNestedSampler = sampler
     try:
         with pytest.raises(Captured):
-            joint.joint_fitter(**joint_inputs())
+            joint.joint_fitter(**inputs)
     finally:
         joint.ReactiveNestedSampler = original
     return callbacks
 
 
-def test_joint_likelihood_and_prior_transform_match_original():
-    callbacks = capture_joint_callbacks()
+def test_joint_transform_and_single_weight_likelihood_against_original():
+    inputs = joint_inputs()
+    callbacks = capture_joint_callbacks(inputs)
     expected = VECTORS['joint']
     assert callbacks['keys'] == expected['keys']
     points = [callbacks['transform'](np.asarray(cube)) for cube in expected['unit_cube']]
     np.testing.assert_allclose(points, expected['points'], rtol=3.e-13, atol=1.e-14)
-    scores = [callbacks['loglike'](point) for point in points]
-    np.testing.assert_allclose(scores, expected['loglike'], rtol=5.e-11, atol=2.e-7)
+    # The frozen scores include the light curves twice (#1397). Keep the
+    # original vectors and check the exact change at every reference point.
+    for point, original in zip(points, expected['loglike']):
+        score = callbacks['loglike'](point)
+        lc_chi2 = 0.
+        for lc in inputs['lc_data']:
+            # This fixture has unit airmass and no fitted airmass trend.
+            curve = joint.transit(lc['time'], lc['priors'])
+            scale = np.mean(lc['flux'] / curve)
+            lc_chi2 += np.sum(((lc['flux'] - curve * scale) / lc['ferr'])**2)
+        np.testing.assert_allclose(score, original + 0.5 * lc_chi2, rtol=5.e-11, atol=2.e-7)
 
 
 @pytest.mark.parametrize('model', ['transit', 'eclipse', 'phasecurve', 'rv_model'])

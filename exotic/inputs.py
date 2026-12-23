@@ -558,9 +558,11 @@ class Inputs:
 
         extension = 0
         hdr = fits.getheader(filename=self.info_dict['images'][0], ext=extension)
+        primary_telescope = hdr.get('TELESCOP')
         while hdr['NAXIS'] == 0:
             extension += 1
             hdr = fits.getheader(filename=self.info_dict['images'][0], ext=extension)
+        telescope = hdr.get('TELESCOP') or primary_telescope
 
         for key, value in list(self.params.items()):
             if key == 'elev':
@@ -585,13 +587,13 @@ class Inputs:
             else:
                 self.info_dict[key] = self.params[key](self.info_dict[key])
             if key == 'save':
-                # Keep the individual dark source for defect variability even
-                # when calibration subtraction reuses a discovered master.
-                self.info_dict['bad_pixel_dark_source'] = self.info_dict.get('darks')
+                raw_darks = self.info_dict.get('darks')
                 self.info_dict['flats'], self.info_dict['darks'], self.info_dict['biases'] = \
                     image_calibrations(self.info_dict['flats'], self.info_dict['darks'],
                                        self.info_dict['biases'], self.init_opt,
                                        science_images=self.info_dict['images'])
+                self.info_dict['darks'], self.info_dict['bad_pixel_dark_source'] = \
+                    dark_calibration_sources(telescope, self.info_dict['darks'], raw_darks)
                 if not planet:
                     planet = planet_name(planet)
                 self.info_dict['demosaic_fmt'], self.info_dict['demosaic_out'] = \
@@ -1359,6 +1361,56 @@ def image_calibrations(flats_dir, darks_dir, biases_dir, init, science_images=No
         biases_list = check_calibration(biases_dir, 'Biases')
 
     return flats_list, darks_list, biases_list
+
+
+def _matching_darks(telescope, dark_files):
+    """Compare the FITS telescope labels, never the checkout filenames."""
+    matched = []
+    for path in dark_files:
+        # A tile-compressed image may store TELESCOP in its image extension
+        # or only in the primary header. Do not decompress the pixel array.
+        with fits.open(path) as hdus:
+            header = next((hdu.header for hdu in hdus if hdu.header.get('NAXIS', 0)), hdus[0].header)
+            source = str(header.get('TELESCOP') or hdus[0].header.get('TELESCOP') or '').strip()
+        if source.casefold() == telescope.casefold():
+            matched.append(path)
+        else:
+            log_info(f"Skipping {Path(path).name}: dark TELESCOP={source or 'missing'}, "
+                     f"science TELESCOP={telescope}.", warn=True)
+    return matched
+
+
+def dark_calibration_sources(telescope, darks, raw_source):
+    """Keep rejected darks out of both subtraction and bad-pixel detection."""
+    # Other sites may intentionally reuse a camera on different telescopes.
+    telescope = str(telescope or '').strip()
+    if not darks or telescope.casefold() not in {'annie', 'ben', 'cecilia', 'donald', 'ed'}:
+        return darks, raw_source
+
+    selected = _matching_darks(telescope, darks)
+    individual = selected
+    # An earlier run can leave an unlabelled or mismatched master beside
+    # the lights. Fall back to the configured raw darks in that case.
+    if raw_source and any(Path(p).name.lower() in CALIBRATION_MASTER_FILENAME_VARIANTS['dark']
+                          for p in darks):
+        # A cached run may no longer have the original directory. Never
+        # re-enter the interactive file picker just to recover a mask.
+        if isinstance(raw_source, (list, tuple)):
+            raw = [p for p in raw_source if Path(p).is_file()]
+        else:
+            path = Path(raw_source).expanduser()
+            if path.is_dir():
+                raw = [p for p in sorted(path.iterdir()) if p.is_file() and
+                       p.name.lower().endswith(('.fits', '.fit', '.fts', '.fz', '.fits.gz', '.fit.gz'))]
+            else:
+                raw = [path] if path.is_file() else []
+        raw = [str(p) for p in raw if Path(p).name.lower() not in CALIBRATION_MASTER_FILENAME_VARIANTS['dark']]
+        individual = _matching_darks(telescope, raw)
+        if not selected:
+            selected = individual
+    if not selected:
+        log_info(f"No matching darks for {telescope}. Continuing without dark subtraction.", warn=True)
+    return selected, individual
 
 
 def check_calibration(directory, image_type):

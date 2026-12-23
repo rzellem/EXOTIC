@@ -248,6 +248,17 @@ def select_exposure_timestamp(header, exposure_seconds):
                     role = 'start'
                 elif 'end of' in comment:
                     role = 'end'
+            assumption = None
+            if key == 'DATE-OBS':
+                try:
+                    comment = str(header.comments[key]).lower()
+                except (AttributeError, KeyError):
+                    comment = ''
+                if not re.search(r'\b(?:start|begin)', comment):
+                    if re.search(r'\bend of exposure\b', comment):
+                        role = 'end'
+                    else:
+                        assumption = 'The DATE-OBS comment does not say if it is the start or the end of the exposure.'
             if date:
                 instant, precision = _date_candidate(header, key, scale)
             else:
@@ -263,6 +274,10 @@ def select_exposure_timestamp(header, exposure_seconds):
                    'value': str(header[key]), '_instant': instant}
             if role == 'start':
                 starts.append(row)
+                if assumption:
+                    issues.append({'source': key, 'status': 'assumed', 'reason': assumption,
+                                   'assumption': f'Used TIMEPIXR={pixel} to calculate the midpoint.' if pixel
+                                   else 'Existing start-of-exposure convention retained.'})
             elif role == 'end':
                 ends.append(row)
             else:
@@ -288,10 +303,15 @@ def select_exposure_timestamp(header, exposure_seconds):
         add(key, 'JD', 'utc' if key in ('DATE-UTC', 'UT-OBS') else raw_scale, 'start', date=True)
     for key in ('DATE-END', 'END-OBS'):
         add(key, 'JD', raw_scale, 'end', date=True)
+    paired_without_exptime = False
     for start in starts:
         for end in ends:
             if end['_instant'] < start['_instant'] or pixel != 0 or end['frame'] != start['frame']:
                 continue
+            if end['source'] == 'DATE-OBS':
+                if start['source'] != 'DATE-BEG' or end['_instant'] == start['_instant']:
+                    continue
+                paired_without_exptime = float(exposure_seconds) == 0
             row = dict(start)
             row.update(source=f"{start['source']}/{end['source']}", role='start_end_mid',
                        precision_seconds=(start['precision_seconds']+end['precision_seconds'])/2,
@@ -314,8 +334,9 @@ def select_exposure_timestamp(header, exposure_seconds):
 
     def priority(row):
         explicit_bjd_tdb = row['source'] in ('BJD_TDB', 'BJD-TDB') and row['role'] == 'mid'
+        unshifted = paired_without_exptime and row['source'].startswith(('DATE-BEG+', 'DATE-OBS-'))
         return (row['frame'] != 'BJD', row['ambiguous_standard'], not explicit_bjd_tdb,
-                row['precision_seconds'], order[row['role']])
+                unshifted, row['precision_seconds'], order[row['role']])
 
     candidates.sort(key=priority)
     chosen = candidates[0]

@@ -1,10 +1,9 @@
 """Shared timing diagnostics. All mid-times must use one time standard, in days."""
 
+from statistics import NormalDist
+
 import matplotlib.pyplot as plt
 import numpy as np
-import statsmodels.api as sm
-from astropy.timeseries import LombScargle
-from scipy.special import ndtr, ndtri
 
 
 def _oc_quantiles(fit, epochs, keys, levels):
@@ -37,12 +36,15 @@ def _prior_quantiles(fit, epochs, keys, levels):
         decay, decay_err = fit.prior.get(keys[2], (0., 0.))
         offset += 0.5 * x**2 * decay
         variance += (0.5 * x**2 * decay_err)**2
-    return (offset + ndtri(levels)[:, None] * np.sqrt(variance)) * 1440.
+    normal = NormalDist()
+    z = np.array([normal.inv_cdf(q) for q in levels])
+    return (offset + z[:, None] * np.sqrt(variance)) * 1440.
 
 
 def plot_timing_bands(ax, fit, epochs, keys, show_2sigma, prior_name, ylim):
     sigma = 2 if show_2sigma else 1
-    levels = [ndtr(-sigma), ndtr(sigma), 0.01, 0.99]
+    normal = NormalDist()
+    levels = [normal.cdf(-sigma), normal.cdf(sigma), 0.01, 0.99]
     low, high, lower, upper = _oc_quantiles(fit, epochs, keys, levels)
     label = rf'($\pm$ {sigma}$\sigma$)'
     ax.fill_between(epochs, low, high, alpha=0.2, color='k', label='Uncertainty ' + label)
@@ -69,6 +71,8 @@ def plot_timing_bands(ax, fit, epochs, keys, show_2sigma, prior_name, ylim):
 
 
 def _spectrum(epochs, residuals, errors, minimum, maximum):
+    from astropy.timeseries import LombScargle
+
     if not 0 < minimum < maximum or not np.isfinite(maximum):
         raise ValueError("Expected a finite period range with 0 < minimum < maximum")
     ls = LombScargle(epochs, residuals, dy=errors)
@@ -113,6 +117,8 @@ def _plot_component(ax, fit, result, period, columns, color):
 
 def plot_periodogram(fit, minper, maxper, minper2, maxper2):
     """Search sequentially, then fit both Fourier components and the ephemeris together."""
+    import statsmodels.api as sm
+
     x = fit.epochs
     span = np.ptp(x)
     if span <= 0:
@@ -143,7 +149,10 @@ def plot_periodogram(fit, minper, maxper, minper2, maxper2):
             (fit.periods, fit.power, first, threshold, 'red', 'Linear residuals'),
             (periods2, power2, second, threshold2, 'teal', 'Data - Fourier Fit 1')]:
         ax[0].semilogx(periods, power, color=color, label=label)
-        ax[0].axvline(peak, color=color, alpha=0.75, label=f'Period {peak:.2f} epochs')
+        peak_label = f'Period {peak:.2f} epochs'
+        if np.max(power) < level:
+            peak_label += ' (below 1% FAP threshold)'
+        ax[0].axvline(peak, color=color, alpha=0.75, label=peak_label)
         ax[0].axhline(level, color=color, ls='--', label=f'1% FAP ({level:.2f})')
     ax[0].set_xlabel('Period [epoch]')
     ax[0].set_ylabel('Power')

@@ -1,9 +1,10 @@
 """Regression tests for transit timing estimates, in days throughout."""
+from statistics import NormalDist
+
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 import numpy as np
 import pytest
-from scipy.special import ndtri
 
 from exotic.api import ephemeris as eph, nested_linear_fitter as legacy
 
@@ -56,7 +57,8 @@ def test_oc_bands_retain_the_joint_timing_distribution(monkeypatch, cls, period,
     fit.parameters = {period: 2., mid: 100.}
     fit.errors = {period: 0.001, mid: 0.005}
     fit.prior = {period: [2., 0.], mid: [100.01, 0.002]}
-    z = ndtri((np.arange(4001) + 0.5) / 4001)
+    normal = NormalDist()
+    z = np.array([normal.inv_cdf((i + 0.5) / 4001) for i in range(4001)])
     # All draws cross at epoch five. Drawing independent marginals loses that waist.
     samples = [2. + 0.001*z, 100. - 0.005*z]
     if decay:
@@ -108,3 +110,17 @@ def test_invalid_second_search_range_is_actionable():
     fit = make_series(eph.ephemeris_fitter)
     with pytest.raises(ValueError, match='period'):
         fit.plot_periodogram(minper2=50., maxper2=20.)
+
+
+@pytest.mark.parametrize('weak', [0, 1])
+def test_each_peak_is_compared_with_its_own_false_alarm_level(monkeypatch, weak):
+    from exotic.api import _timing
+
+    # Both peaks have power 0.4. Only one falls short of its own threshold.
+    spectra = iter((np.array([p]), np.array([.4]), p, .5 if i == weak else .3)
+                   for i, p in enumerate((25., 80.)))
+    monkeypatch.setattr(_timing, '_spectrum', lambda *args: next(spectra))
+    fig, axes = make_series(eph.ephemeris_fitter).plot_periodogram()
+    plt.close(fig)
+    labels = [line.get_label() for line in axes[0].lines if line.get_label().startswith('Period ')]
+    assert ['below 1% FAP threshold' in label for label in labels] == [weak == 0, weak == 1]

@@ -6,6 +6,7 @@ class PlateStatus:
         "lowflux": "low flux",
         "overexposed": "overexposed",
         "skybg": "a sky-background failure",
+        "unreliable_psf": "an unreliable PSF fit",
     }
 
     def __init__(self, logfunc):
@@ -22,6 +23,7 @@ class PlateStatus:
         self.errorcodes.add("lowflux_target")
         self.errorcodes.add("overexposed_target")
         self.errorcodes.add("skybg_target")
+        self.errorcodes.add("unreliable_psf_target")
         self.errorcodes.add("fits_error")
         self.errorcodes.add("alignment_error")
     # Initialze set of files, as well as ordered index
@@ -39,6 +41,7 @@ class PlateStatus:
             self.errorcodes.add(f"lowflux_comp{i+1}")
             self.errorcodes.add(f"overexposed_comp{i+1}")
             self.errorcodes.add(f"skybg_comp{i+1}")
+            self.errorcodes.add(f"unreliable_psf_comp{i+1}")
 
     def setComparisonStarLabels(self, labels=None):
         normalized_labels = {}
@@ -181,6 +184,19 @@ class PlateStatus:
             condition="lowflux",
             starLabel=label,
         )
+    # Report a suspicious PSF fit for star index (0=target, 1+=comp #N)
+    def unreliablePSFFitWarning(self, starIndex: int, xc: float, yc: float, reasons):
+        label = self._starLabel(starIndex)
+        errorcode = "unreliable_psf_target" if starIndex == 0 else f"unreliable_psf_comp{starIndex}"
+        self._logError(
+            errorcode,
+            f"The PSF fit for {label} looks unreliable in file {self._displayFilename()} near "
+            f"[{xc:.1f}, {yc:.1f}] ({'; '.join(reasons)}). The star may be out of focus, "
+            "too faint, or only about a pixel wide. Aperture sizes based on this fit may be wrong.",
+            starIndex=starIndex,
+            condition="unreliable_psf",
+            starLabel=label,
+        )
     # Report overexposure warning for star index (0=target, 1+=comp #N)
     def overexposedWarning(self, starIndex: int, xc: float, yc: float, threshold: float,
                            starLabel: str = None):
@@ -198,26 +214,6 @@ class PlateStatus:
             condition="overexposed",
             starLabel=label,
         )
-    def unreliablePSFFitWarning(
-        self, starIndex: int, xc: float, yc: float, reasons
-    ):
-        """Report suspicious PSF parameters for a star in a FITS file."""
-        if starIndex == 0:
-            errorcode = "unreliable_psf_target"
-            star_label = "Target star"
-        else:
-            errorcode = f"unreliable_psf_comp{starIndex}"
-            star_label = f"Comparison star #{starIndex}"
-
-        reason_text = ", ".join(reasons)
-
-        self._logError(
-            errorcode,
-            f"Suspicious PSF fit for {star_label} "
-            f"in file {self.filename} "
-            f"at [{xc:.1f}, {yc:.1f}]: {reason_text}"
-        )
-
     # Report sky background warning for start ;index' (0=target, 1+=comp #N)
     def skyBackgroundWarning(self, starIndex: int, xc: float, yc: float):
         label = self._starLabel(starIndex)

@@ -16005,7 +16005,7 @@ def image_timestamp_solution(hdr, p_dict, info_dict):
             }
     return bjd_tdb, jd_utc, diagnostic
 
-def air_mass(hdr, ra, dec, lat, long, elevation, time):
+def air_mass(hdr, ra, dec, lat, long, elevation, time, *, warned_keys=None):
     """Scrapes or calculates the airmass at the time of when the image was taken.
     Airmass(X): X = sec(z), z = secant of the zenith angle (angle between zenith and star)
 
@@ -16023,19 +16023,20 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time):
         Longitude
     elevation : float
         Elevation/Altitude
+    time : float
+        Exposure time as a Julian date in UTC
+    warned_keys : set, optional
+        Invalid header keys already reported during this reduction.
 
     Returns
     -------
     float
         Airmass value
     """
-    if 'AIRMASS' in hdr:
-        am = float(hdr['AIRMASS'])
-    elif 'TELALT' in hdr:
-        alt = float(hdr['TELALT'])
-        cos_am = np.cos((np.pi / 180) * (90.0 - alt))
-        am = 1 / cos_am
-    else:
+    am = _header_airmass(hdr, warned_keys)
+    if am is None:
+        if isinstance(lat, str) or isinstance(long, str):
+            lat, long = float(lat), float(long)
         pointing = SkyCoord(f"{ra} {dec}", unit=(u.deg, u.deg), frame='icrs')
 
         location = EarthLocation.from_geodetic(lat=lat * u.deg, lon=long * u.deg, height=elevation)
@@ -16044,6 +16045,29 @@ def air_mass(hdr, ra, dec, lat, long, elevation, time):
             point_altaz = pointing.transform_to(AltAz(obstime=time, location=location))
         am = float(point_altaz.secz)
     return am
+
+
+def _header_airmass(hdr, warned_keys):
+    """Validate every exposure, sharing only the set of warnings already issued."""
+    for key in ('AIRMASS', 'TELALT'):
+        if key not in hdr:
+            continue
+        try:
+            value = np.nan if isinstance(hdr[key], (bool, np.bool_)) else float(hdr[key])
+        except (TypeError, ValueError, OverflowError):
+            value = np.nan
+        if np.isfinite(value):
+            if key == 'AIRMASS' and value >= 1:
+                return value
+            if key == 'TELALT' and 0 < value <= 90:
+                return 1.0 / np.sin(np.deg2rad(value))
+        if warned_keys is None or key not in warned_keys:
+            message = f"Ignoring invalid {key}={value:g} for this exposure."
+            if warned_keys is not None:
+                warned_keys.add(key)
+                message += f" Further invalid {key} warnings are suppressed for this run."
+            log_info(message, warn=True)
+    return None
 
 
 def flux_conversion(fluxes, errors, flux_format):
@@ -31714,12 +31738,15 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
                                    demosaic_fmt=None, demosaic_out=None, demosaic_mult=None,
                                    bad_pixel_reference=None, p_dict=None, info_dict=None,
                                    jd_times=None, reject_overexposed=False,
-                                   overexposure_threshold=np.nan, fast_aperture_mask=False):
+                                   overexposure_threshold=np.nan, fast_aperture_mask=False,
+                                   warned_airmass_keys=None):
     """Read each tuning frame once and retain compact star-local NumPy slices."""
     comparison_indices = tuple(int(index) for index in comparison_indices)
     frame_indices = np.asarray(frame_indices, dtype=int)
     frames = []
     sample_airmass = []
+    if warned_airmass_keys is None:
+        warned_airmass_keys = set()
     sample_overexposed_masks = {
         f"comp{comp_idx + 1}": np.zeros(len(frame_indices), dtype=bool)
         for comp_idx in comparison_indices
@@ -31828,6 +31855,7 @@ def build_aperture_tuning_cutouts(inputfiles, frame_indices, psf_data, compariso
                 info_dict['long'],
                 info_dict['elev'],
                 jd_times[frame_index],
+                warned_keys=warned_airmass_keys,
             ))
         else:
             sample_airmass.append(np.nan)
@@ -37586,6 +37614,7 @@ def _main_impl():
             #########################################
 
             airMassList, exptimes = [], []
+            warned_airmass_keys = set()
 
             plateStatus.initializeFilenames(exotic_infoDict['images'])
             inputfiles = corruption_check(exotic_infoDict['images'])
@@ -39001,6 +39030,7 @@ def _main_impl():
                     p_dict=pDict,
                     info_dict=exotic_infoDict,
                     jd_times=jd_times,
+                    warned_airmass_keys=warned_airmass_keys,
                     reject_overexposed=reject_overexposed_stars,
                     overexposure_threshold=overexposure_threshold,
                     fast_aperture_mask=fast_aperture_mask,
@@ -39183,8 +39213,9 @@ def _main_impl():
                         extension += 1
                         image_header = hdul[extension].header
 
-                airMassList.append(air_mass(image_header, pDict['ra'], pDict['dec'], exotic_infoDict['lat'], exotic_infoDict['long'],
-                                            exotic_infoDict['elev'], jd_times[i]))
+                airMassList.append(air_mass(image_header, pDict['ra'], pDict['dec'], exotic_infoDict['lat'],
+                                            exotic_infoDict['long'], exotic_infoDict['elev'], jd_times[i],
+                                            warned_keys=warned_airmass_keys))
 
                 exptimes.append(get_exp_time(image_header))
                 frame_noise_config = noise_budget_config_from_info(exotic_infoDict, image_header)

@@ -767,6 +767,8 @@ def test_finalize_comparison_candidate_can_disable_phase_residual_clip(monkeypat
     monkeypatch.setattr("exotic.exotic.lc_fitter", fake_lc_fitter)
     monkeypatch.setattr("exotic.exotic.final_residual_rejection_keep_mask", unexpected_residual_clip)
     monkeypatch.setattr("exotic.exotic.ultranest_budget_exhausted", lambda: budget_exhausted)
+    monkeypatch.setattr("exotic.exotic.ultranest_refit_budget_exhausted", lambda *_: budget_exhausted)
+    monkeypatch.setattr("exotic.exotic.ultranest_detrended_refit_budget_exhausted", lambda *_: budget_exhausted)
     monkeypatch.setattr("exotic.exotic.fit_final_lightcurve_with_oot_baseline_detrending", fake_final_fit)
     monkeypatch.setattr(
         "exotic.exotic.sigma_clip",
@@ -4210,6 +4212,8 @@ def test_fit_final_lightcurve_with_oot_baseline_detrending_refits_with_flattened
 
     monkeypatch.setattr(exotic_module, "lc_fitter", fake_lc_fitter)
     monkeypatch.setattr(exotic_module, "ultranest_budget_exhausted", lambda: budget_exhausted)
+    monkeypatch.setattr(exotic_module, "ultranest_refit_budget_exhausted", lambda *_: budget_exhausted)
+    monkeypatch.setattr(exotic_module, "ultranest_detrended_refit_budget_exhausted", lambda *_: budget_exhausted)
 
     fit, refit_flux, refit_unc = fit_final_lightcurve_with_oot_baseline_detrending(
         times,
@@ -5370,6 +5374,46 @@ def test_evaluate_transit_detection_qc_prefers_transit_model():
     assert summary["delta_chi2"] > 0.0
 
 
+@pytest.mark.parametrize(
+    "limit_reached, sample_count, expected_status",
+    [
+        (True, 40, "marginal"),
+        (True, 400, "pass"),
+        (False, 40, "pass"),
+    ],
+)
+def test_evaluate_transit_detection_qc_caps_fit_stopped_with_few_samples(
+    limit_reached, sample_count, expected_status,
+):
+    transit_model = np.ones(21, dtype=float)
+    transit_model[8:13] = 0.99
+    data = transit_model + 0.0001 * np.tile([1.0, -1.0, 0.0], 7)
+    tmid_samples = np.random.default_rng(1457).normal(0.5, 0.001, sample_count)
+    fit = types.SimpleNamespace(
+        data=data,
+        dataerr=np.full(data.shape[0], 0.0015, dtype=float),
+        model=transit_model,
+        airmass=np.ones(data.shape[0], dtype=float),
+        airmass_fit_skipped=True,
+        parameters={"rprs": 0.10, "tmid": 0.5, "inc": 89.0, "a2": 0.0},
+        errors={"rprs": 0.01, "tmid": 0.001, "inc": 0.1, "a2": 0.01},
+        bounds={"rprs": [0.0, 1.0], "tmid": [0.4, 0.6], "inc": [80.0, 90.0]},
+        duration_expected=5.0,
+        duration_measured=5.0,
+        sampled_keys=["tmid"],
+        _get_triangle_plot_samples=lambda: (
+            tmid_samples[:, np.newaxis], np.zeros(sample_count), None,
+        ),
+        results={"exotic_call_limit": {"reached": limit_reached, "max_ncalls": 300, "ncall": 298}},
+    )
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    assert summary["status"] == expected_status
+    stopped_notes = [note for note in summary["notes"] if "stopped by its evaluation limit" in note]
+    assert len(stopped_notes) == (1 if expected_status == "marginal" else 0)
+
+
 def test_evaluate_transit_detection_qc_passes_strong_model_with_low_rprs_precision():
     transit_model = np.ones(21, dtype=float)
     transit_model[8:13] = 0.99
@@ -5795,6 +5839,8 @@ def test_selected_full_resolution_refit_keeps_expected_value_context(monkeypatch
     import exotic.exotic as exotic_module
 
     monkeypatch.setattr(exotic_module, 'ultranest_budget_exhausted', lambda: budget_spent)
+    monkeypatch.setattr(exotic_module, 'ultranest_refit_budget_exhausted', lambda *_: budget_spent)
+    monkeypatch.setattr(exotic_module, 'ultranest_detrended_refit_budget_exhausted', lambda *_: budget_spent)
     # Keep this QC/budget test independent of the real LM fit to the synthetic transit.
     monkeypatch.setattr(
         exotic_module,

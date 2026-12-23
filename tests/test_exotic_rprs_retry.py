@@ -1597,6 +1597,8 @@ def test_selected_final_lm_preflight_avoids_high_live_point_residual_rerun(monke
     import exotic.exotic as exotic_module
 
     monkeypatch.setattr(exotic_module, "ultranest_budget_exhausted", lambda: budget_spent)
+    monkeypatch.setattr(exotic_module, "ultranest_refit_budget_exhausted", lambda *_: budget_spent)
+    monkeypatch.setattr(exotic_module, "ultranest_detrended_refit_budget_exhausted", lambda *_: budget_spent)
     times = np.linspace(0.0, 1.0, 80)
     keep_mask = np.ones(80, dtype=bool)
     keep_mask[-1] = False

@@ -193,6 +193,9 @@ try:
         configure_ultranest_max_ncalls,
         record_ultranest_fit,
         ultranest_budget_exhausted,
+        ultranest_calls_used,
+        ultranest_detrended_refit_budget_exhausted,
+        ultranest_refit_budget_exhausted,
         ultranest_budget_scope,
         get_mpi_status,
         suppress_inherited_tk_cleanup_in_worker,
@@ -204,6 +207,9 @@ except ImportError:
         configure_ultranest_max_ncalls,
         record_ultranest_fit,
         ultranest_budget_exhausted,
+        ultranest_calls_used,
+        ultranest_detrended_refit_budget_exhausted,
+        ultranest_refit_budget_exhausted,
         ultranest_budget_scope,
         get_mpi_status,
         suppress_inherited_tk_cleanup_in_worker,
@@ -2929,6 +2935,25 @@ def fit_profiled_flat_null_model(data, dataerr, airmass, initial_a2=0.0, a2_boun
     return result
 
 
+def transit_qc_stopped_sampling_note(fit, tmid_gaussianity):
+    """Explain why a fit stopped by its evaluation limit has too few samples to pass."""
+    results = getattr(fit, 'results', None)
+    call_limit = results.get('exotic_call_limit') if isinstance(results, dict) else None
+    if not isinstance(call_limit, dict) or not call_limit.get('reached'):
+        return None
+    if tmid_gaussianity.get('sample_count', 0) < 1:
+        return None
+    effective_samples = tmid_gaussianity['effective_sample_count']
+    if effective_samples >= TRANSIT_QC_TMID_GAUSSIANITY_MIN_EFFECTIVE_SAMPLES:
+        return None
+    return (
+        "UltraNest was stopped by its evaluation limit with "
+        f"{int(effective_samples)} effective Tmid samples "
+        f"({TRANSIT_QC_TMID_GAUSSIANITY_MIN_EFFECTIVE_SAMPLES} needed). The fitted values and "
+        "uncertainties are not converged, so this fit cannot pass QC."
+    )
+
+
 def evaluate_transit_detection_qc(fit):
     expected_context = fit_transit_qc_expected_context(fit)
     use_deviation_from_expected_transit_in_qc = expected_context.get(
@@ -3346,10 +3371,18 @@ def evaluate_transit_detection_qc(fit):
                 f"of {TRANSIT_QC_KTMF_PASS_THRESHOLD:.2f}."
             )
 
+    stopped_sampling_note = transit_qc_stopped_sampling_note(fit, tmid_gaussianity)
+    if stopped_sampling_note:
+        if status == 'pass':
+            status = 'marginal'
+        notes.append(stopped_sampling_note)
+
     if status == 'pass':
         summary_text = f"KTMF supports a pass-quality transit fit ({comparison_text})."
     elif status == 'marginal':
         summary_text = f"KTMF indicates a marginal transit fit ({comparison_text})."
+        if stopped_sampling_note:
+            summary_text = f"Marginal: {stopped_sampling_note} KTMF comparison: {comparison_text}."
     elif status == 'fail':
         if failure_reasons:
             flat_model_only_failure = all(
@@ -5741,8 +5774,10 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
             input_point_count=int(good_times.shape[0]),
         )
         residual_stop_reason = None
+        cycle_start_calls = 0
         for residual_refit_iteration in range(1, FINAL_RESIDUAL_REJECTION_MAX_REFITS + 1):
-            if ultranest_budget_exhausted():
+            # A cycle is a full fit and usually a detrended refit; allow for both.
+            if ultranest_refit_budget_exhausted(ultranest_calls_used() - cycle_start_calls):
                 residual_stop_reason = 'evaluation_budget'
                 log_info(
                     "UltraNest candidate evaluation budget exhausted; retaining the fitted "
@@ -5821,6 +5856,7 @@ def finalize_comparison_candidate_full_reduction(times, target_flux, comp_flux, 
                 ),
                 duration_prior=build_single_transit_duration_prior(p_dict),
             )
+            cycle_start_calls = ultranest_calls_used()
             refit, refit_flux, refit_unc = fit_final_lightcurve_with_oot_baseline_detrending(
                 clipped_times,
                 clipped_flux,
@@ -6400,7 +6436,7 @@ def refit_selected_fast_comparison_on_full_lightcurve(
             )
         residual_stop_reason = None
         for residual_refit_iteration in range(1, FINAL_RESIDUAL_REJECTION_MAX_REFITS + 1):
-            if ultranest_budget_exhausted():
+            if ultranest_refit_budget_exhausted():
                 residual_stop_reason = 'evaluation_budget'
                 log_info(
                     "Selected full-resolution evaluation budget exhausted; retaining the fitted "
@@ -14674,7 +14710,7 @@ def fit_final_lightcurve_with_oot_baseline_detrending(
         refined_tmid_bounds=prefit_plan.get('refined_tmid_bounds'),
     )
 
-    if ultranest_budget_exhausted():
+    if ultranest_detrended_refit_budget_exhausted():
         note = "Shared UltraNest evaluation budget exhausted; additional baseline and sampler refinements were not run."
         annotate_out_of_transit_baseline_parameter_fit(fit, False, note=note)
         annotate_out_of_transit_baseline_detrending(fit, False, note=note)

@@ -13,9 +13,12 @@ Nested-fitting effort is estimated automatically; users do not need to choose
 requested effective samples. If it is used, EXOTIC projects the remaining work
 from pilot sampling diagnostics, with headroom and the existing API ceiling.
 Each comparison candidate shares that allowance across posterior, baseline and
-residual refits, and retries cannot repeatedly renew it. Budget stops retain
-the sampled fit and report that convergence may be incomplete. Priors and
-detection/selection criteria are unchanged. Reports include the automatic
+residual refits, and retries cannot repeatedly renew it. Each new fit starts with
+at least a full initial allowance; near the ceiling, a refit that is unlikely to
+finish is not started. Budget stops retain
+the sampled fit and report that convergence may be incomplete; with fewer than
+200 effective mid-transit samples, such a fit cannot pass transit QC. Priors and
+the comparison-star ranking are unchanged. Reports include the automatic
 calculation, requested allowance and actual evaluation count. Advanced callers
 can override it with `optional_info.ultranest_max_ncalls` or
 `EXOTIC_ULTRANEST_MAX_NCALLS`; `"auto"` explicitly restores automatic estimation.

@@ -328,7 +328,9 @@ def test_automatic_projection_is_shared_and_cannot_be_renewed_by_retries():
         summary = result.ultranest_evaluation_budget
         assert summary['mode'] == 'automatic'
         assert summary['ncall'] == summary['max_ncalls']
-        assert samplers[-1].allowances == [1000]
+        # The retry gets a full starting allowance once; when that is spent, sampling stops.
+        assert samplers[-1].allowances == [44800]
+        assert summary['estimate']['refit_allowances'] == 1
         assert not utils.ultranest_budget_exhausted()
 
 
@@ -412,3 +414,108 @@ def test_deferred_direct_api_extension_can_read_the_recorded_automatic_budget():
 
     assert deferred_extension(fit) is fit
     assert fit.ultranest_evaluation_budget['reached'] is True
+
+
+class CountingSampler(AutomaticSampler):
+    """Converges after a fixed number of calls, or stops at its allowance."""
+    def __init__(self, calls, **kwargs):
+        super().__init__(tail=0.058, ess=1163, error=0.425, **kwargs)
+        self.calls = calls
+
+    def run(self, **kwargs):
+        self.allowances.append(kwargs['max_ncalls'])
+        self.ncall = min(self.calls, kwargs['max_ncalls'])
+        return {
+            'ncall': self.ncall, 'niter': 4280, 'ess': self.ess,
+            'logzerr': self.error, 'logzerr_tail': np.log1p(self.tail), 'samples': self.points,
+        }
+
+
+@pytest.mark.parametrize('first_calls', [39845, 44700, 45209])
+def test_refit_is_not_cut_off_by_an_earlier_fit_that_used_most_of_the_allowance(first_calls):
+    # Call counts from a real night (WASP-43 b, #1457): with 45209 calls in the first
+    # fit, the refit that needed about 11700 was stopped after 298.
+    stream = io.StringIO()
+
+    @utils.ultranest_budget_scope
+    def candidate():
+        utils.run_reactive_sampler(CountingSampler(first_calls), {'max_ncalls': 200000}, verbose=False)
+        refit = utils.run_reactive_sampler(CountingSampler(11700), {'max_ncalls': 200000}, stream=stream)
+        assert refit['ncall'] == 11700
+        assert refit['exotic_call_limit']['reached'] is False
+        return {'fit': SimpleNamespace()}
+
+    assert candidate()['ultranest_evaluation_budget']['reached'] is False
+    assert 'its own starting allowance (44800 calls)' in stream.getvalue()
+
+
+def test_refit_allowances_stay_within_the_shared_ceiling():
+    used = []
+
+    @utils.ultranest_budget_scope(retain_fit=True)
+    def candidate():
+        while True:
+            result = utils.run_reactive_sampler(CountingSampler(44000), {'max_ncalls': 200000}, verbose=False)
+            used.append(result['ncall'])
+            utils.record_ultranest_fit(SimpleNamespace())
+
+    summary = candidate().ultranest_evaluation_budget
+    # 24000 calls remain, too few for another fit like these: keep the last complete one.
+    assert used == [44000] * 4
+    assert summary['ncall'] == 176000
+    assert summary['max_ncalls'] <= 200000
+
+
+def test_refit_loop_stops_before_a_fit_that_cannot_finish():
+    # Call counts of four real UltraNest fits with 1200 live points; started with the
+    # 11775 calls left, a fourth fit ended with 2 effective samples.
+    states = []
+
+    @utils.ultranest_budget_scope
+    def candidate():
+        for calls in (64432, 62086, 61707):
+            assert not utils.ultranest_refit_budget_exhausted()
+            utils.run_reactive_sampler(
+                CountingSampler(calls), {'max_ncalls': 200000, 'min_num_live_points': 1200}, verbose=False,
+            )
+        states.append((utils.ultranest_budget_exhausted(), utils.ultranest_refit_budget_exhausted()))
+        return {'fit': SimpleNamespace()}
+
+    candidate()
+    assert states == [(False, True)]
+    assert not utils.ultranest_refit_budget_exhausted()
+
+
+def test_cheaper_detrended_refit_is_not_skipped_while_calls_remain():
+    # The refit with fixed baseline terms costs far less than the full fit before it.
+    @utils.ultranest_budget_scope
+    def candidate():
+        run = {'max_ncalls': 200000, 'min_num_live_points': 1200}
+        utils.run_reactive_sampler(CountingSampler(130000), run, verbose=False)
+        assert utils.ultranest_refit_budget_exhausted()
+        assert not utils.ultranest_detrended_refit_budget_exhausted()
+        refit = utils.run_reactive_sampler(CountingSampler(35000), run, verbose=False)
+        assert refit['ncall'] == 35000
+        # A second full cycle would need another 165000 calls.
+        assert utils.ultranest_calls_used() == 165000
+        assert utils.ultranest_refit_budget_exhausted(utils.ultranest_calls_used())
+        assert not utils.ultranest_refit_budget_exhausted(35000)
+        return {'fit': SimpleNamespace()}
+
+    candidate()
+    assert utils.ultranest_calls_used() == 0
+    assert not utils.ultranest_detrended_refit_budget_exhausted()
+
+
+def test_explicit_limit_is_not_raised_for_a_refit(monkeypatch):
+    monkeypatch.setenv(utils.ULTRANEST_MAX_NCALLS_ENV, '50000')
+    refit = CountingSampler(11700)
+
+    @utils.ultranest_budget_scope
+    def candidate():
+        utils.run_reactive_sampler(CountingSampler(45000), verbose=False)
+        utils.run_reactive_sampler(refit, verbose=False)
+        return {'fit': SimpleNamespace()}
+
+    candidate()
+    assert refit.allowances == [5000]

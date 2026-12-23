@@ -498,8 +498,13 @@ predict whether a transit is detectable or guarantee posterior convergence.
 
 That projection is made once per candidate. Posterior retries, baseline refits
 and residual-rejection refits share the resulting allowance, so repeatedly
-changing bounds cannot continually renew it. Natural completion can finish
-earlier. Priors, detection criteria and comparison-star selection are unchanged.
+changing bounds cannot continually renew it. If an earlier fit finishes with
+only part of the allowance left, the next fit still gets a full initial sampling
+allowance, within the same ceiling. Without this, a refit could stop soon after
+it started and replace a converged fit. When the ceiling leaves too few calls for
+another refit, judged by what the previous fits cost, none is started and the
+existing fit is kept. Natural completion can finish earlier. Priors and the
+comparison-star ranking are unchanged.
 Deferred live-point extensions carry forward the fit's remaining allowance.
 A required final fit on full-resolution data after a binned search estimates
 its own allowance, shared by all of that final fit's refinements.
@@ -511,7 +516,9 @@ convergence may be incomplete; its progress line says `stopped`. Fit results
 also record `exotic_call_limit` with the requested and actual counts. This is
 an effort limit. Once the shared allowance is spent, EXOTIC stops further posterior
 and residual-rejection refinements and keeps the last sampled fit with its
-matching measurements. Each comparison candidate gets its own allowance.
+matching measurements. A fit stopped with fewer than 200 effective mid-transit
+samples cannot pass transit QC: it is at best marginal, with a note. Each
+comparison candidate gets its own allowance.
 Budget summaries are saved as `ultranest_evaluation_budget` in fit/report
 metadata, including the automatic calculation and pilot diagnostics. Standalone
 nested-fit searches also share the allowance across their posterior retries;

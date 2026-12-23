@@ -590,6 +590,43 @@ def ultranest_budget_exhausted():
     return budget is not None and budget['limit'] is not None and budget['used'] >= budget['limit']
 
 
+def ultranest_calls_used():
+    """Return the evaluations used so far by the current candidate."""
+    budget = _EVALUATION_BUDGET.get()
+    return 0 if budget is None else budget['used']
+
+
+def ultranest_refit_budget_exhausted(needed_calls=None):
+    """Return True when the allowance is spent or too small for another refit.
+
+    Near the automatic ceiling, starting a refit that cannot finish would
+    replace a converged fit with an unconverged one. ``needed_calls`` is the
+    expected cost of the refit; by default, that of the last completed fit.
+    """
+    budget = _EVALUATION_BUDGET.get()
+    return ultranest_budget_exhausted() or (
+        budget is not None and _too_few_calls_for_refit(budget, needed_calls)
+    )
+
+
+def ultranest_detrended_refit_budget_exhausted():
+    """Like ultranest_refit_budget_exhausted, for a refit with fixed baseline terms.
+
+    It has fewer free parameters than the fit before it and costs much less:
+    about a quarter on the night in #1457. Ask for a third.
+    """
+    budget = _EVALUATION_BUDGET.get()
+    return ultranest_refit_budget_exhausted(0 if budget is None else budget.get('last_run', 0) / 3)
+
+
+def _too_few_calls_for_refit(budget, needed_calls=None):
+    if not budget['automatic'] or budget.get('resumed') or budget['limit'] is None:
+        return False
+    if needed_calls is None:
+        needed_calls = budget.get('last_run', 0)
+    return budget['estimate']['ceiling'] - budget['used'] < needed_calls
+
+
 @contextmanager
 def _evaluation_budget_context(resume_summary=None):
     budget = _EVALUATION_BUDGET.get()
@@ -601,6 +638,7 @@ def _evaluation_budget_context(resume_summary=None):
             budget.update({
                 'limit': resume_summary['max_ncalls'], 'used': resume_summary['ncall'],
                 'automatic': resume_summary.get('mode') == 'automatic',
+                'resumed': True,
                 'estimate': dict(resume_summary.get('estimate', {})),
             })
         token = _EVALUATION_BUDGET.set(budget)
@@ -650,8 +688,40 @@ def _initialize_automatic_budget(sampler, kwargs, budget, stream=None):
         )
 
 
+def _ensure_starting_allowance(sampler, budget, stream=None):
+    """Give each new fit its own starting allowance, within the shared ceiling.
+
+    An earlier fit can finish just under the shared limit. The next one would
+    then stop soon after placing its live points, and its unconverged result
+    would replace a good fit. Explicit limits and extensions of an already
+    sampled fit keep only what is left. A spent allowance is not renewed, and a
+    retry that cannot finish below the ceiling is not started.
+    """
+    if not budget['automatic'] or budget.get('resumed'):
+        return
+    if budget['used'] == 0 or budget['used'] >= budget['limit']:
+        return
+    if int(getattr(sampler, 'ncall', 0) or 0) > 0:
+        return
+    if budget['last_fit'] is not None and _too_few_calls_for_refit(budget):
+        # The enclosing scope returns the retained fit.
+        raise _EvaluationBudgetExhausted()
+    estimate = budget['estimate']
+    needed = min(budget['used'] + estimate['pilot_max_ncalls'], estimate['ceiling'])
+    if needed <= budget['limit']:
+        return
+    budget['limit'] = needed
+    estimate['refit_allowances'] = estimate.get('refit_allowances', 0) + 1
+    if stream is not None:
+        print(
+            f"[ultranest] Automatic evaluation budget raised to {needed} total calls so that "
+            f"this fit has its own starting allowance ({needed - budget['used']} calls).",
+            file=stream, flush=True,
+        )
+
+
 def _project_automatic_budget(result, kwargs, budget, stream=None):
-    """Project once from a pilot; retries cannot repeatedly renew the allowance.
+    """Project once from a pilot; retries cannot repeatedly renew the projection.
 
     Tail integration costs approximately N_live * log(tail / target) further
     nested iterations. ESS grows roughly with work; evidence error falls with
@@ -901,6 +971,7 @@ def _run_sampler_with_degenerate_region_guard(sampler, kwargs):
                 after = max(int(after or 0), result_ncall)
             if after is not None:
                 budget['used'] += max(0, int(after) - before)
+                budget['last_run'] = int(after)
 
 
 def _run_sampler_with_automatic_budget(sampler, kwargs, stream=None, sampler_ceiling=None):
@@ -1110,6 +1181,7 @@ def _run_reactive_sampler(sampler, run_kwargs, verbose, stream, interval_seconds
     mode = "silent" if is_mpi_worker_process() else _progress_mode(verbose=verbose, stream=stream)
     output_stream = stream if stream is not None else sys.stdout
     _initialize_automatic_budget(sampler, kwargs, budget, stream=output_stream if mode != 'silent' else None)
+    _ensure_starting_allowance(sampler, budget, stream=output_stream if mode != 'silent' else None)
     remaining = budget['limit'] - budget['used']
     if remaining <= 0:
         raise _EvaluationBudgetExhausted()

@@ -141,6 +141,10 @@ try:
 except ImportError:
     from api import bad_pixels as bad_pixel_processing
     from api.bad_pixels import prepare_reference as prepare_bad_pixel_reference, repair_frame as repair_detector_pixels
+try:  # PSF fit diagnostics
+    from .psf_diagnostics import diagnose_psf_parameters
+except ImportError:  # package import
+    from psf_diagnostics import diagnose_psf_parameters
 try:  # light curve numerics
     from .api.elca import lc_fitter, transit, get_phase, solve_flux_baseline
     from .pier_flip import (find_pier_flips, normalize_pier_side, photometry_scatter,
@@ -17784,7 +17788,7 @@ def check_target_pixel_wcs(input_x_pixel, input_y_pixel, info_dict, ra_list, dec
 
 def get_psf_fit_row(image_data, x_pixel, y_pixel):
     try:
-        return fit_centroid(image_data, [x_pixel, y_pixel], 0)
+        return fit_centroid(image_data, [x_pixel, y_pixel], 0, warn_unreliable=False)
     except Exception as exc:
         log.debug(f"Centroid fit failed while validating WCS target coordinates: {exc}")
         return _nan_psf_result()
@@ -21965,6 +21969,9 @@ class _ParallelPlateStatusRecorder:
     def lowFluxAmplitudeWarning(self, starIndex, xc, yc):
         self.warnings.append(('low_flux', int(starIndex), float(xc), float(yc)))
 
+    def unreliablePSFFitWarning(self, starIndex, xc, yc, reasons):
+        self.warnings.append(('unreliable_psf', int(starIndex), float(xc), float(yc), tuple(reasons)))
+
     def alignmentError(self):
         self.warnings.append(('alignment_error', -1, np.nan, np.nan))
 
@@ -22284,11 +22291,13 @@ def _replay_parallel_alignment_warnings(file_name, warnings):
         return
 
     plateStatus.setCurrentFilename(file_name)
-    for warning_type, star_index, xc, yc in warnings:
+    for warning_type, star_index, xc, yc, *details in warnings:
         if warning_type == 'out_of_frame':
             plateStatus.outOfFrameWarning(star_index)
         elif warning_type == 'low_flux':
             plateStatus.lowFluxAmplitudeWarning(star_index, xc, yc)
+        elif warning_type == 'unreliable_psf':
+            plateStatus.unreliablePSFFitWarning(star_index, xc, yc, *details)
         elif warning_type == 'alignment_error':
             plateStatus.alignmentError()
 
@@ -23320,8 +23329,29 @@ def should_keep_header_wcs_alignment(
     return decision
 
 
+def _warn_if_psf_shape_unreliable(starIndex, pos, shape_row):
+    """Warn when the fitted star profile that sets the aperture sizes looks unreliable.
+
+    ``shape_row`` is the profile EXOTIC goes on to use, after it has chosen between
+    its fits. Widths above PSF_FIT_MAX_SIGMA_PIXELS are never used, so that limit is
+    the upper bound here, whichever fit the profile came from.
+    """
+    shape_row = np.asarray(shape_row, dtype=float)
+    if np.all(np.isfinite(shape_row)):
+        lower = np.array([-np.inf, -np.inf, 0, 0.5, 0.5, -np.inf, -np.inf])
+        upper = np.full(7, np.inf)
+        upper[3:5] = PSF_FIT_MAX_SIGMA_PIXELS
+        fit_warnings = diagnose_psf_parameters(shape_row, lower, upper)
+    else:
+        fit_warnings = ["No plausible Gaussian fit"]
+    if fit_warnings:
+        plateStatus.unreliablePSFFitWarning(starIndex, pos[0], pos[1], fit_warnings)
+
+
 # Method fits a 2D gaussian function that matches the star_psf to the star image and returns its pixel coordinates
-def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weightedcenter=False, fast_mode=False):
+# Set warn_unreliable=False when only probing a position that may not be the star's final one.
+def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weightedcenter=False, fast_mode=False,
+                 warn_unreliable=True):
     _prepare_photometry_backend(psf_function)
     stage_start = perf_counter()
     # get sub field in image
@@ -23356,6 +23386,8 @@ def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weight
                             f"retaining the centroid without a measured PSF width: {exc}"
                         )
                         shape_fit = _nan_psf_result()
+                    if warn_unreliable:
+                        _warn_if_psf_shape_unreliable(starIndex, pos, shape_fit)
                     return _centroid_with_fitted_psf_shape(moment_fit, shape_fit)
 
                 plateStatus.lowFluxAmplitudeWarning(starIndex, pos[0], pos[1])
@@ -23394,10 +23426,13 @@ def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weight
                     f"Centroid PSF fit failed at {np.round(pos, 2)}; "
                     f"retaining the moment centroid without a measured PSF width: {exc}"
                 )
+                if warn_unreliable:
+                    _warn_if_psf_shape_unreliable(starIndex, pos, _nan_psf_result())
                 return _centroid_with_fitted_psf_shape(moment_fit, _nan_psf_result())
 
             if not has_usable_signal:
                 plateStatus.lowFluxAmplitudeWarning(starIndex, pos[0], pos[1])
+                warn_unreliable = False  # already reported for this star
                 log.debug(f"Warning: Measured flux amplitude is really low---are you sure there is a star at {np.round(pos, 2)}?")
             else:
                 log.debug(f"Centroid PSF fit failed at {np.round(pos, 2)}; attempting LM fallback: {exc}")
@@ -23406,6 +23441,8 @@ def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weight
                 res = least_squares(fcn2min, x0=x0, jac='2-point', xtol=1e-12, method='lm')
             except Exception as lm_exc:
                 log.debug(f"Centroid LM fallback failed at {np.round(pos, 2)}: {lm_exc}")
+                if warn_unreliable:
+                    _warn_if_psf_shape_unreliable(starIndex, pos, _nan_psf_result())
                 return _nan_psf_result()
 
         # Preserve the solved PSF center for subpixel tracking by default.
@@ -23437,6 +23474,8 @@ def fit_centroid(data, pos, starIndex, psf_function=gaussian_psf, box=15, weight
                 f"Centroid PSF fit at {np.round(pos, 2)} rejected as implausible "
                 "(large seed offset, elongated PSF, or invalid width)."
             )
+        if warn_unreliable:
+            _warn_if_psf_shape_unreliable(starIndex, pos, fitted_psf)
         return _centroid_with_fitted_psf_shape(selected_fit, fitted_psf)
     finally:
         _record_photometry_stage_timing('fit_centroid', perf_counter() - stage_start)
@@ -26682,7 +26721,8 @@ def realTimeReduce(i, target_name, p_dict, info_dict, ax, use_nextastro_astromet
 
     centroid_reference_image = load_image_data(inputfiles[0])
     centroid_reference_image = repair_bad_pixels_in_frame(centroid_reference_image, bad_pixel_reference)
-    targ_sig_xy = fit_centroid(centroid_reference_image, [exotic_UIprevTPX, exotic_UIprevTPY], 0)[3:5]
+    targ_sig_xy = fit_centroid(centroid_reference_image, [exotic_UIprevTPX, exotic_UIprevTPY], 0,
+                               warn_unreliable=False)[3:5]
     del centroid_reference_image
 
     # aperture and annulus scale factors in PSF sigma units
@@ -37955,7 +37995,8 @@ def _main_impl():
                         bad_pixel_reference=bad_pixel_reference,
                     )
                     try:
-                        initial_centroid = fit_centroid(first_image, [exotic_UIprevTPX, exotic_UIprevTPY], 0)
+                        initial_centroid = fit_centroid(
+                            first_image, [exotic_UIprevTPX, exotic_UIprevTPY], 0, warn_unreliable=False)
                         if np.isnan(initial_centroid[0]):
                             inc += 1
                         else:

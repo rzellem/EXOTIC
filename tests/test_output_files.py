@@ -2147,6 +2147,7 @@ def test_final_planetary_params_reports_transit_qc_summary(tmp_path):
         "expected_tmid_unc_minutes": 2.88,
         "rprs_deviation_fit_unc": 0.0046,
         "rprs_deviation_sigma": 0.8,
+        "depth_deviation_sigma": 0.4,
         "deviation_sigma_threshold": 5.0,
         "ktmf_metric": 4.63,
         "ktmf_contributions": [
@@ -2189,6 +2190,7 @@ def test_final_planetary_params_reports_transit_qc_summary(tmp_path):
     assert "Residual scatter around full model fit" in output_text
     assert "Deviation From Expected Value" in output_text
     assert "3.20 minutes" not in output_text
+    assert "Expected-value depth deviation" in output_text
     assert "Expected-value Tmid offset" not in output_text
     assert "Expected-value Tmid QC window" not in output_text
     assert "KTMF" in output_text

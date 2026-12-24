@@ -2179,7 +2179,7 @@ def _ktmf_status_from_metric(metric):
 
 def _short_ktmf_label(label):
     replacements = {
-        "Deviation From Expected Value": "Expected Rp/R*",
+        "Deviation From Expected Value": "Expected depth",
         "Residual Scatter Around Full Model Fit": "Residual scatter",
         "Residual Flatness": "Residual flatness",
         "Tmid Posterior Gaussianity": "Tmid Gaussianity",

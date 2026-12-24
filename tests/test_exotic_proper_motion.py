@@ -93,6 +93,7 @@ except Exception:
 sys.modules.setdefault("exotic.api.elca", fake_elca)
 sys.modules.setdefault("exotic.api.ld", fake_ld)
 
+from scipy.optimize import brentq
 from exotic.exotic import (
     APERTURE_MAX_FWHM_MULTIPLIER,
     APERTURE_MIN_FWHM_MULTIPLIER,
@@ -101,6 +102,7 @@ from exotic.exotic import (
     GAUSSIAN_SIGMA_TO_FWHM,
     adaptive_aperture_outlier_mask,
     annotate_transit_qc_expected_values,
+    copy_transit_qc_expected_values,
     aperture_contains_overexposed_pixel,
     auto_tune_aperture_sigma_grid,
     build_aperture_correction_profile,
@@ -5778,6 +5780,117 @@ def test_expected_value_rprs_deviation_uses_combined_uncertainty_with_systematic
     assert summary["deviation_from_expected_value"] > 0.0
 
 
+def _depth_deviation_fit(rprs, inc, *, rprs_error=0.004, planet_dict_extra=None):
+    """A fit of a WASP-67 b-like published planet (b = 0.89)."""
+    model = np.ones(41, dtype=float)
+    model[14:27] -= 0.017
+    fit = types.SimpleNamespace(
+        data=model.copy(),
+        dataerr=np.full(model.size, 0.0015, dtype=float),
+        model=model,
+        airmass=np.ones(model.size, dtype=float),
+        airmass_fit_skipped=True,
+        prior={"u0": 0.4, "u1": 0.2, "u2": 0.0, "u3": 0.0},
+        parameters={
+            "rprs": rprs, "per": 4.6144, "ars": 12.8, "inc": inc, "ecc": 0.0, "omega": 0.0,
+            "tmid": 0.5, "u0": 0.4, "u1": 0.2, "u2": 0.0, "u3": 0.0, "a2": 0.0,
+        },
+        errors={"rprs": rprs_error, "tmid": 0.001, "a2": 0.01},
+        bounds={"rprs": [0.0, 0.6], "tmid": [0.4, 0.6]},
+    )
+    annotate_transit_qc_expected_values(fit, {
+        "midT": 0.5, "midTUnc": 0.001, "rprs": 0.15, "rprsUnc": 0.002, "pPer": 4.6144,
+        "aRs": 12.8, "inc": 86.0, "ecc": 0.0, "omega": 0.0, **(planet_dict_extra or {}),
+    })
+    return fit
+
+
+def _depth_percent(rprs, inc):
+    return evaluate_transit_detection_qc(_depth_deviation_fit(rprs, inc))["fitted_depth_percent"]
+
+
+def test_expected_value_deviation_scores_depth_when_a_grazing_fit_inflates_rprs():
+    # A larger planet on a more grazing path: Rp/R* is wrong, the depth is right.
+    target = _depth_percent(0.15, 86.0)
+    inclination = brentq(lambda inc: _depth_percent(0.25, inc) - target, 83.5, 86.0)
+    fit = _depth_deviation_fit(0.25, inclination)
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    assert summary["rprs_deviation_score"] == pytest.approx(0.0)
+    assert summary["depth_deviation_sigma"] < 0.05
+    assert summary["deviation_from_expected_value"] > 0.98
+    contribution = next(
+        item for item in summary["ktmf_contributions"] if item["key"] == "deviation_from_expected_value"
+    )
+    assert contribution["score"] == summary["deviation_from_expected_value"]
+    assert "depth sigma=" in contribution["detail"]
+
+
+def test_expected_value_deviation_rejects_a_fitted_planet_that_misses_the_star():
+    fit = _depth_deviation_fit(0.15, 80.0)
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    assert summary["rprs_deviation_score"] == pytest.approx(1.0)
+    assert summary["fitted_depth_percent"] == 0.0
+    assert summary["depth_deviation_sigma"] > 5.0
+    assert summary["deviation_from_expected_value"] == 0.0
+    assert any("Transit depth differs from the expected value" in note for note in summary["notes"])
+
+
+def test_depth_deviation_adds_every_uncertainty_and_the_floor_in_quadrature():
+    fit = _depth_deviation_fit(0.17, 86.0)
+    fit.empirical_transit_uncertainty = {"available": True, "depth_uncertainty_percent": 0.3}
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    expected = summary["expected_depth_percent"]
+    assert expected == pytest.approx(_depth_percent(0.15, 86.0))
+    assert summary["depth_deviation_systematic_floor"] == pytest.approx(0.1 * expected)
+    assert summary["depth_deviation_data_fit_unc"] == pytest.approx(0.3)
+    assert summary["depth_deviation_fit_unc"] > 0 and summary["depth_deviation_expected_unc"] > 0
+    total = np.sqrt(
+        summary["depth_deviation_fit_unc"] ** 2 + 0.3 ** 2
+        + summary["depth_deviation_expected_unc"] ** 2 + (0.1 * expected) ** 2
+    )
+    assert summary["depth_deviation_unc"] == pytest.approx(total)
+    assert summary["depth_deviation_sigma"] == pytest.approx(
+        (summary["fitted_depth_percent"] - expected) / total
+    )
+
+
+@pytest.mark.parametrize(("rprs", "side"), [(0.17, 1), (0.13, 0)])
+def test_depth_deviation_uses_the_published_uncertainty_on_the_side_of_the_fit(rprs, side):
+    fit = _depth_deviation_fit(rprs, 86.0)
+    fit.transit_qc_expected_errors = {"rprs": 0.0105, "rprs_error_sides": (0.001, 0.02)}
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    base = _depth_percent(0.15, 86.0)
+    edge = _depth_percent(0.15 + (0.02 if side else -0.001), 86.0)
+    assert summary["depth_deviation_expected_unc"] == pytest.approx(abs(edge - base))
+
+
+def test_expected_value_deviation_falls_back_to_rprs_without_a_full_geometry():
+    fit = _depth_deviation_fit(0.17, 86.0, planet_dict_extra={"aRs": np.nan})
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    assert np.isnan(summary["depth_deviation_sigma"])
+    assert summary["deviation_from_expected_value"] == summary["rprs_deviation_score"] > 0
+
+
+def test_copied_expected_values_carry_the_published_geometry():
+    source = _depth_deviation_fit(0.15, 86.0)
+    target = types.SimpleNamespace()
+
+    copy_transit_qc_expected_values(source, target)
+
+    assert target.transit_qc_expected_parameters == source.transit_qc_expected_parameters
+    assert target.transit_qc_expected_errors == source.transit_qc_expected_errors
+
+
 def test_expected_value_rprs_deviation_uses_model_data_fit_uncertainty():
     transit_model = np.ones(31, dtype=float)
     transit_model[12:19] -= 0.0287
@@ -5960,8 +6073,8 @@ def test_selected_full_resolution_refit_keeps_expected_value_context(monkeypatch
     )
     assert contribution["score"] > 0.0
     assert contribution["max_points"] > 0.0
-    assert "fit uncertainty=0.004600" in contribution["detail"]
-    assert "expected uncertainty=0.000100" in contribution["detail"]
+    assert contribution["score"] == pytest.approx(refit.transit_qc["depth_deviation_score"])
+    assert "expected uncertainty=" in contribution["detail"]
     assert "comparison uncertainty=" in contribution["detail"]
     assert "systematic floor=" in contribution["detail"]
     assert "Tmid" not in contribution["detail"]

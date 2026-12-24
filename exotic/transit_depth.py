@@ -256,6 +256,53 @@ def impact_parameter(parameters):
     return float(ars * (1.0 - ecc ** 2) * math.cos(math.radians(inc)) / denominator)
 
 
+def transit_geometry_messages(fit):
+    """Say in plain words what a fit does and does not show about the transit's shape.
+
+    Returns (note, warning), each a string or None. Neither changes the fit, KTMF or the
+    transit detection QC, which asks whether there is a transit, not what shape it has.
+    """
+    information = getattr(fit, 'pre_ultranest_geometry_information', None) or {}
+    summaries = getattr(fit, 'posterior_summaries', None) or {}
+    prior = getattr(fit, 'inclination_prior', None) or {}
+    weak = bool(information.get('available')) and information.get('meets_target') is False
+    sentences = []
+    if weak:
+        target = finite_float(information.get('target_fractional_uncertainty'), 0.10)
+        precision = finite_float(information.get('ingress_fractional_uncertainty'))
+        detail = ""
+        if precision > target:
+            size = "over 100%" if precision > 1.0 else f"about {precision:.0%}" if precision >= 0.2 else f"about {precision:.1%}"
+            detail = f" (uncertainty {size} of their length; {target:.0%} or less is needed)"
+        sentences.append("This light curve does not time ingress and egress well enough to measure the transit's "
+                         f"shape{detail}.")
+    if prior:
+        sentences.append("The fit used the inclination and uncertainty from the input parameters.")
+        inclination = summaries.get('inc') or {}
+        fitted = 0.5 * (finite_float(inclination.get('error_minus')) + finite_float(inclination.get('error_plus')))
+        supplied = finite_float(prior.get('sigma'), 0.5 * (
+            finite_float(prior.get('sigma_lower')) + finite_float(prior.get('sigma_upper'))))
+        # Compare widths instead of assuming: a wide input uncertainty can still be narrowed by the data.
+        if fitted >= 0.5 * supplied:
+            sentences.append("The light curve hardly narrowed that range, so the inclination interval mostly repeats "
+                             "the input and is not a new measurement.")
+    elif weak:
+        sentences.append("The inclination and impact parameter are only loosely constrained.")
+    note = None
+    if sentences:
+        note = " ".join(sentences + ["The transit detection QC does not test the shape."])
+
+    warning = None
+    b_limit = finite_float((summaries.get('b') or {}).get('upper_limit_95'))
+    rprs = finite_float((summaries.get('rprs') or {}).get('median'))
+    if b_limit + rprs > 1.0:
+        warning = (f"This fit allows a grazing transit, where the planet never fully crosses onto the star: the impact "
+                   f"parameter could be as high as {b_limit:.2f} (95% limit) with a median Rp/R* of {rprs:.3f}. A larger "
+                   "planet nearer the star's edge can then look like a smaller one further in, so Rp/R* may be well "
+                   "off, even if the transit detection QC is PASS.")
+    return note, warning
+
+
 def geometric_observable_depth_fraction(parameters):
     values = complete_transit_parameters(parameters)
     rprs = finite_float(values.get("rprs"))

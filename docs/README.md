@@ -233,7 +233,7 @@ Get EXOTIC up and running faster with a json file. Please see the included file 
             "Secondary Observer Codes (N/A if none)": "N/A",
             "Observatory Full Title": "",
 
-            "Observation date": "December 17, 2017",
+            "Observation date": "December 20, 2017",
             "Obs. Latitude": "+31.68",
             "Obs. Longitude": "-110.88",
             "Obs. Elevation (meters)": 2616,

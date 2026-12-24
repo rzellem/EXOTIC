@@ -203,6 +203,14 @@ def complete_transit_errors(errors):
     return planet_dict_transit_errors(errors, fallback=errors)
 
 
+def has_transit_geometry(parameters):
+    """True when Rp/R*, period, a/R* and inclination are all known and positive."""
+    if not parameters:
+        return False
+    values = complete_transit_parameters(parameters)
+    return all(finite_float(values.get(key), 0.0) > 0 for key in ("rprs", "per", "ars", "inc"))
+
+
 def transit_duration_days(parameters):
     values = complete_transit_parameters(parameters)
     period = finite_float(values.get("per"))

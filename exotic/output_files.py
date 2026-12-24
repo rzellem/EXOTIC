@@ -1723,6 +1723,10 @@ def build_aavso_qc_metadata(fit):
         'rprs_deviation_expected_unc',
         'rprs_deviation_systematic_floor', 'rprs_deviation_unc',
         'rprs_deviation_sigma', 'rprs_deviation_score',
+        'fitted_depth_percent', 'expected_depth_percent',
+        'depth_deviation_fit_unc', 'depth_deviation_data_fit_unc',
+        'depth_deviation_expected_unc', 'depth_deviation_systematic_floor',
+        'depth_deviation_unc', 'depth_deviation_sigma', 'depth_deviation_score',
         'rprs_prior_assumed', 'rprs_prior_assumed_note',
         'deviation_from_expected_value', 'ktmf_metric', 'ktmf_contributions',
         'notes',
@@ -1845,6 +1849,8 @@ def build_ktmf_decision_metadata(fit, photometry_info=None):
             'rprs_deviation_data_fit_unc': transit_qc.get('rprs_deviation_data_fit_unc'),
             'rprs_deviation_expected_unc': transit_qc.get('rprs_deviation_expected_unc'),
             'rprs_deviation_unc': transit_qc.get('rprs_deviation_unc'),
+            'depth_deviation_sigma': transit_qc.get('depth_deviation_sigma'),
+            'depth_deviation_unc': transit_qc.get('depth_deviation_unc'),
         }
 
     if isinstance(photometry_info, dict):
@@ -3267,6 +3273,9 @@ class OutputFiles:
                 params_num["Deviation From Expected Value"] = f"{qc_deviation_metric:.2f} / 1.00"
             if np.isfinite(qc_sigma_threshold):
                 params_num["Expected-value QC threshold"] = f"{qc_sigma_threshold:.2f} sigma"
+            qc_depth_deviation_sigma = transit_qc.get('depth_deviation_sigma', np.nan)
+            if np.isfinite(qc_depth_deviation_sigma):
+                params_num["Expected-value depth deviation"] = f"{qc_depth_deviation_sigma:.2f} sigma"
             if np.isfinite(qc_rprs_deviation_sigma):
                 params_num["Expected-value Rp/R* deviation"] = f"{qc_rprs_deviation_sigma:.2f} sigma"
             if np.isfinite(qc_rprs_deviation_fit_unc):

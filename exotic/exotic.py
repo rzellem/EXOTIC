@@ -260,9 +260,23 @@ except ImportError:  # package import
         write_differential_magnitude_csv,
     )
 try:
-    from transit_depth import fit_transit_depth_summary
+    from transit_depth import (
+        fit_transit_depth_summary,
+        has_transit_geometry,
+        joint_transit_depth_posterior,
+        observable_depth_percent,
+        planet_dict_transit_errors,
+        planet_dict_transit_parameters,
+    )
 except ImportError:
-    from .transit_depth import fit_transit_depth_summary
+    from .transit_depth import (
+        fit_transit_depth_summary,
+        has_transit_geometry,
+        joint_transit_depth_posterior,
+        observable_depth_percent,
+        planet_dict_transit_errors,
+        planet_dict_transit_parameters,
+    )
 try:
     from plate_status import PlateStatus
 except ImportError:
@@ -616,6 +630,8 @@ TRANSIT_QC_DEFAULT_A2_BOUNDS = (-3.0, 3.0)
 TRANSIT_QC_USE_DEVIATION_FROM_EXPECTED_DEFAULT = True
 TRANSIT_QC_DEVIATION_SIGMA_DEFAULT = 5.0
 TRANSIT_QC_RPRS_DEVIATION_SYSTEMATIC_FLOOR_FRACTION = 0.05
+# Depth goes as (Rp/R*)^2 for a non-grazing planet, so this is the same floor expressed in depth.
+TRANSIT_QC_DEPTH_DEVIATION_SYSTEMATIC_FLOOR_FRACTION = 2.0 * TRANSIT_QC_RPRS_DEVIATION_SYSTEMATIC_FLOOR_FRACTION
 TRANSIT_QC_TMID_GAUSSIANITY_MIN_EFFECTIVE_SAMPLES = 200
 TRANSIT_QC_TMID_GAUSSIANITY_BOOTSTRAP_DRAWS = 48
 TRANSIT_QC_TMID_GAUSSIANITY_BOOTSTRAP_MAX_SAMPLES = 2000
@@ -2173,6 +2189,12 @@ def annotate_transit_qc_expected_values(fit, planet_dict):
     fit.transit_qc_expected_rprs_unc = coerce_finite_transit_qc_scalar(
         planet_dict.get('rprsUnc', np.nan)
     )
+    # The published planet's depth needs its full geometry, not only Rp/R*.
+    fit.transit_qc_expected_parameters = planet_dict_transit_parameters(
+        planet_dict,
+        fallback=getattr(fit, 'prior', None),
+    )
+    fit.transit_qc_expected_errors = planet_dict_transit_errors(planet_dict)
     fit.transit_qc_use_deviation_from_expected_transit_in_qc = should_use_deviation_from_expected_transit_in_qc(
         planet_dict.get(
             'use_deviation_from_expected_transit_in_qc',
@@ -2214,11 +2236,73 @@ def copy_transit_qc_expected_values(source_fit, target_fit):
         'transit_qc_expected_rprs',
         'transit_qc_expected_rprs_unc',
         'transit_qc_expected_rprs_unc_sides',
+        'transit_qc_expected_parameters',
+        'transit_qc_expected_errors',
         'transit_qc_use_deviation_from_expected_transit_in_qc',
         'transit_qc_deviation_sigma_threshold',
     ):
         if hasattr(source_fit, attr):
             setattr(target_fit, attr, getattr(source_fit, attr))
+
+
+TRANSIT_QC_DEPTH_DEVIATION_FIELDS = (
+    'fitted_depth_percent',
+    'expected_depth_percent',
+    'depth_deviation_fit_unc',
+    'depth_deviation_data_fit_unc',
+    'depth_deviation_expected_unc',
+    'depth_deviation_systematic_floor',
+    'depth_deviation_unc',
+    'depth_deviation_sigma',
+    'depth_deviation_score',
+)
+
+
+def transit_qc_depth_deviation(fit, empirical_uncertainty, sigma_threshold):
+    """Compare the light lost at mid-transit with the published planet's (percent).
+
+    Rp/R* trades off against the impact parameter in a grazing fit, and a fitted
+    planet that misses the star keeps its Rp/R*. The depth is what the data measure.
+    Returns {} when either transit geometry is incomplete.
+    """
+    expected_parameters = getattr(fit, 'transit_qc_expected_parameters', None)
+    if not has_transit_geometry(expected_parameters) or not has_transit_geometry(getattr(fit, 'parameters', None)):
+        return {}
+    depth = fit_transit_depth_summary(
+        fit,
+        prior_parameters=expected_parameters,
+        prior_errors=getattr(fit, 'transit_qc_expected_errors', None),
+    )
+    fitted, fitted_unc = depth['observable_depth'], depth['observable_depth_error']
+    if 'observable_depth' not in joint_transit_depth_posterior(fit):
+        # The report takes the deepest point inside the observed window. On a night that
+        # stops before mid-transit that is not the planet's depth, so use its own mid-transit.
+        fitted, fitted_unc = observable_depth_percent(fit.parameters, getattr(fit, 'errors', None))
+    expected = depth['prior_observable_depth']
+    if not np.isfinite(fitted) or not np.isfinite(expected) or expected <= 0:
+        return {}
+    expected_unc = depth['prior_observable_depth_error']
+    if 'prior_observable_depth_error_minus' in depth:
+        side = 'plus' if fitted >= expected else 'minus'
+        expected_unc = depth[f'prior_observable_depth_error_{side}']
+    data_unc = np.nan
+    if isinstance(empirical_uncertainty, dict) and empirical_uncertainty.get('available'):
+        data_unc = _finite_float(empirical_uncertainty.get('depth_uncertainty_percent'), np.nan)
+    floor = TRANSIT_QC_DEPTH_DEVIATION_SYSTEMATIC_FLOOR_FRACTION * expected
+    terms = [fitted_unc, data_unc, expected_unc, floor]
+    uncertainty = float(np.sqrt(sum(term ** 2 for term in terms if np.isfinite(term))))
+    sigma = float(abs(fitted - expected) / uncertainty)
+    return {
+        'fitted_depth_percent': fitted,
+        'expected_depth_percent': expected,
+        'depth_deviation_fit_unc': fitted_unc,
+        'depth_deviation_data_fit_unc': data_unc,
+        'depth_deviation_expected_unc': expected_unc,
+        'depth_deviation_systematic_floor': floor,
+        'depth_deviation_unc': uncertainty,
+        'depth_deviation_sigma': sigma,
+        'depth_deviation_score': transit_qc_deviation_score_from_sigma(sigma, sigma_threshold),
+    }
 
 
 def evaluate_transit_qc_expected_value_deviation(fit, sigma_threshold, enabled=True):
@@ -2245,6 +2329,7 @@ def evaluate_transit_qc_expected_value_deviation(fit, sigma_threshold, enabled=T
         'rprs_deviation_sigma': np.nan,
         'tmid_deviation_score': np.nan,
         'rprs_deviation_score': np.nan,
+        **dict.fromkeys(TRANSIT_QC_DEPTH_DEVIATION_FIELDS, np.nan),
         'deviation_from_expected_value': np.nan,
         'rprs_prior_assumed': False,
         'rprs_prior_assumed_note': None,
@@ -2335,9 +2420,21 @@ def evaluate_transit_qc_expected_value_deviation(fit, sigma_threshold, enabled=T
         summary['rprs_deviation_sigma'] = rprs_sigma
         summary['rprs_deviation_score'] = transit_qc_deviation_score_from_sigma(rprs_sigma, sigma_threshold)
 
-    if np.isfinite(summary['rprs_deviation_score']):
+    # KTMF scores the depth; Rp/R* stays as a diagnostic and as the fallback
+    # when the depth cannot be computed.
+    summary.update(transit_qc_depth_deviation(fit, empirical_uncertainty, sigma_threshold))
+    depth_scored = np.isfinite(summary['depth_deviation_score'])
+    score = summary['depth_deviation_score'] if depth_scored else summary['rprs_deviation_score']
+    if np.isfinite(score):
         summary['available'] = True
-        summary['deviation_from_expected_value'] = float(summary['rprs_deviation_score'])
+        summary['deviation_from_expected_value'] = float(score)
+
+    if depth_scored:
+        summary['notes'].append(
+            f"Expected-value depth deviation: {summary['depth_deviation_sigma']:.2f} sigma "
+            f"(fit={summary['fitted_depth_percent']:.3f}%, expected={summary['expected_depth_percent']:.3f}%, "
+            f"comparison uncertainty={summary['depth_deviation_unc']:.3f}%)."
+        )
 
     if np.isfinite(summary['rprs_deviation_sigma']):
         uncertainty_parts = []
@@ -2365,10 +2462,14 @@ def evaluate_transit_qc_expected_value_deviation(fit, sigma_threshold, enabled=T
         if rprs_prior_assumed:
             summary['notes'].append(summary['rprs_prior_assumed_note'])
 
-    rprs_sigma = summary['rprs_deviation_sigma']
-    if np.isfinite(rprs_sigma) and np.isfinite(sigma_threshold) and sigma_threshold > 0 and rprs_sigma > sigma_threshold:
+    scored_name = 'Transit depth' if depth_scored else 'Rp/R*'
+    scored_sigma = summary['depth_deviation_sigma' if depth_scored else 'rprs_deviation_sigma']
+    if (
+        np.isfinite(scored_sigma) and np.isfinite(sigma_threshold)
+        and sigma_threshold > 0 and scored_sigma > sigma_threshold
+    ):
         summary['failed'] = True
-        reason = f"Rp/R* differs from the expected value by more than {sigma_threshold:.2f} sigma"
+        reason = f"{scored_name} differs from the expected value by more than {sigma_threshold:.2f} sigma"
         summary['notes'].append(reason + ".")
         summary['failure_reasons'].append(reason)
 
@@ -2561,6 +2662,24 @@ def compute_transit_qc_ktmf(summary):
             summary.get('rprs_prior_assumed_note')
             or "Rp/R* was fixed to the input prior; expected-value deviation is omitted from KTMF scoring."
         )
+    elif np.isfinite(deviation_score) and np.isfinite(summary.get('depth_deviation_sigma', np.nan)):
+        deviation_detail = ", ".join([
+            f"score={deviation_score:.2f}",
+            f"depth sigma={summary['depth_deviation_sigma']:.2f}",
+            *(
+                f"{label}={summary[key]:.3f}%"
+                for label, key in (
+                    ('depth', 'fitted_depth_percent'),
+                    ('expected', 'expected_depth_percent'),
+                    ('fit uncertainty', 'depth_deviation_fit_unc'),
+                    ('data/red-noise uncertainty', 'depth_deviation_data_fit_unc'),
+                    ('expected uncertainty', 'depth_deviation_expected_unc'),
+                    ('comparison uncertainty', 'depth_deviation_unc'),
+                    ('systematic floor', 'depth_deviation_systematic_floor'),
+                )
+                if np.isfinite(summary[key])
+            ),
+        ])
     elif np.isfinite(deviation_score):
         deviation_detail_parts = [
             f"score={deviation_score:.2f}",
@@ -3047,6 +3166,7 @@ def evaluate_transit_detection_qc(fit):
         'rprs_deviation_sigma': np.nan,
         'tmid_deviation_score': np.nan,
         'rprs_deviation_score': np.nan,
+        **dict.fromkeys(TRANSIT_QC_DEPTH_DEVIATION_FIELDS, np.nan),
         'deviation_from_expected_value': np.nan,
         'ktmf_metric': np.nan,
         'ktmf_contributions': [],
@@ -3269,6 +3389,7 @@ def evaluate_transit_detection_qc(fit):
         'rprs_deviation_sigma': deviation_summary.get('rprs_deviation_sigma', np.nan),
         'tmid_deviation_score': deviation_summary.get('tmid_deviation_score', np.nan),
         'rprs_deviation_score': deviation_summary.get('rprs_deviation_score', np.nan),
+        **{key: deviation_summary.get(key, np.nan) for key in TRANSIT_QC_DEPTH_DEVIATION_FIELDS},
         'deviation_from_expected_value': deviation_summary.get('deviation_from_expected_value', np.nan),
         'rprs_prior_assumed': (
             deviation_summary.get('rprs_prior_assumed', False)
@@ -3341,9 +3462,11 @@ def evaluate_transit_detection_qc(fit):
 
     if use_deviation_from_expected_transit_in_qc:
         notes.extend(deviation_summary.get('notes', []))
-        if deviation_summary.get('failed'):
+        if deviation_summary.get('failed') and not (
+            summary['geometry_prior_assumed'] or summary['rprs_prior_assumed']
+        ):
             notes.append(
-                "The fit deviates far from the expected published Rp/R* value; "
+                "The fit deviates far from the expected published transit; "
                 "this now contributes through KTMF rather than acting as a hard QC veto."
             )
 
@@ -42392,6 +42515,10 @@ def _main_impl():
             if np.isfinite(transit_qc.get('deviation_from_expected_value', np.nan)):
                 log_info(
                     f"      Deviation From Expected Value: {transit_qc['deviation_from_expected_value']:.2f} / 1.00"
+                )
+            if np.isfinite(transit_qc.get('depth_deviation_sigma', np.nan)):
+                log_info(
+                    f"         Expected-value depth sigma: {transit_qc['depth_deviation_sigma']:.2f}"
                 )
             if np.isfinite(transit_qc.get('rprs_deviation_sigma', np.nan)):
                 log_info(

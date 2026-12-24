@@ -263,6 +263,8 @@ try:
     from transit_depth import (
         fit_transit_depth_summary,
         has_transit_geometry,
+        joint_transit_depth_posterior,
+        observable_depth_percent,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
     )
@@ -270,6 +272,8 @@ except ImportError:
     from .transit_depth import (
         fit_transit_depth_summary,
         has_transit_geometry,
+        joint_transit_depth_posterior,
+        observable_depth_percent,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
     )
@@ -626,7 +630,7 @@ TRANSIT_QC_DEFAULT_A2_BOUNDS = (-3.0, 3.0)
 TRANSIT_QC_USE_DEVIATION_FROM_EXPECTED_DEFAULT = True
 TRANSIT_QC_DEVIATION_SIGMA_DEFAULT = 5.0
 TRANSIT_QC_RPRS_DEVIATION_SYSTEMATIC_FLOOR_FRACTION = 0.05
-# Depth goes as (Rp/R*)^2, so this is the same floor expressed in depth.
+# Depth goes as (Rp/R*)^2 for a non-grazing planet, so this is the same floor expressed in depth.
 TRANSIT_QC_DEPTH_DEVIATION_SYSTEMATIC_FLOOR_FRACTION = 2.0 * TRANSIT_QC_RPRS_DEVIATION_SYSTEMATIC_FLOOR_FRACTION
 TRANSIT_QC_TMID_GAUSSIANITY_MIN_EFFECTIVE_SAMPLES = 200
 TRANSIT_QC_TMID_GAUSSIANITY_BOOTSTRAP_DRAWS = 48
@@ -2269,7 +2273,11 @@ def transit_qc_depth_deviation(fit, empirical_uncertainty, sigma_threshold):
         prior_parameters=expected_parameters,
         prior_errors=getattr(fit, 'transit_qc_expected_errors', None),
     )
-    fitted = depth['observable_depth']
+    fitted, fitted_unc = depth['observable_depth'], depth['observable_depth_error']
+    if 'observable_depth' not in joint_transit_depth_posterior(fit):
+        # The report takes the deepest point inside the observed window. On a night that
+        # stops before mid-transit that is not the planet's depth, so use its own mid-transit.
+        fitted, fitted_unc = observable_depth_percent(fit.parameters, getattr(fit, 'errors', None))
     expected = depth['prior_observable_depth']
     if not np.isfinite(fitted) or not np.isfinite(expected) or expected <= 0:
         return {}
@@ -2281,13 +2289,13 @@ def transit_qc_depth_deviation(fit, empirical_uncertainty, sigma_threshold):
     if isinstance(empirical_uncertainty, dict) and empirical_uncertainty.get('available'):
         data_unc = _finite_float(empirical_uncertainty.get('depth_uncertainty_percent'), np.nan)
     floor = TRANSIT_QC_DEPTH_DEVIATION_SYSTEMATIC_FLOOR_FRACTION * expected
-    terms = [depth['observable_depth_error'], data_unc, expected_unc, floor]
+    terms = [fitted_unc, data_unc, expected_unc, floor]
     uncertainty = float(np.sqrt(sum(term ** 2 for term in terms if np.isfinite(term))))
     sigma = float(abs(fitted - expected) / uncertainty)
     return {
         'fitted_depth_percent': fitted,
         'expected_depth_percent': expected,
-        'depth_deviation_fit_unc': depth['observable_depth_error'],
+        'depth_deviation_fit_unc': fitted_unc,
         'depth_deviation_data_fit_unc': data_unc,
         'depth_deviation_expected_unc': expected_unc,
         'depth_deviation_systematic_floor': floor,
@@ -3454,7 +3462,9 @@ def evaluate_transit_detection_qc(fit):
 
     if use_deviation_from_expected_transit_in_qc:
         notes.extend(deviation_summary.get('notes', []))
-        if deviation_summary.get('failed'):
+        if deviation_summary.get('failed') and not (
+            summary['geometry_prior_assumed'] or summary['rprs_prior_assumed']
+        ):
             notes.append(
                 "The fit deviates far from the expected published transit; "
                 "this now contributes through KTMF rather than acting as a hard QC veto."

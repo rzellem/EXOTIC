@@ -220,6 +220,7 @@ from exotic.exotic import (
     update_coordinates_with_proper_motion,
     zoomed_final_triangle_plot_output_path,
 )
+from exotic.transit_depth import transit_duration_days
 
 
 def test_save_final_triangle_plot_regenerates_even_when_selected_candidate_artifact_exists(tmp_path):
@@ -5870,6 +5871,30 @@ def test_depth_deviation_uses_the_published_uncertainty_on_the_side_of_the_fit(r
     base = _depth_percent(0.15, 86.0)
     edge = _depth_percent(0.15 + (0.02 if side else -0.001), 86.0)
     assert summary["depth_deviation_expected_unc"] == pytest.approx(abs(edge - base))
+
+
+@pytest.mark.parametrize("fixed_geometry", [False, True])
+def test_depth_deviation_uses_mid_transit_when_the_night_ends_before_it(fixed_geometry):
+    fit = _depth_deviation_fit(0.15, 86.0)
+    # The night stops 0.45 durations before mid-transit, where the planet barely covers the star.
+    duration = transit_duration_days(fit.parameters)
+    fit.time_upsample = np.linspace(0.5 - 1.5 * duration, 0.5 - 0.45 * duration, 500)
+    fit.partial_transit_geometry_prior_assumption_applied = fixed_geometry
+
+    summary = evaluate_transit_detection_qc(fit)
+
+    assert summary["fitted_depth_percent"] == pytest.approx(summary["expected_depth_percent"])
+    assert summary["depth_deviation_score"] == pytest.approx(1.0)
+
+
+def test_omitted_expected_value_term_does_not_claim_to_contribute():
+    fit = _depth_deviation_fit(0.15, 80.0)
+    claim = "this now contributes through KTMF"
+    assert any(claim in note for note in evaluate_transit_detection_qc(fit)["notes"])
+
+    fit.partial_transit_geometry_prior_assumption_applied = True
+
+    assert not any(claim in note for note in evaluate_transit_detection_qc(fit)["notes"])
 
 
 def test_expected_value_deviation_falls_back_to_rprs_without_a_full_geometry():

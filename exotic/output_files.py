@@ -117,6 +117,7 @@ try:
         joint_transit_depth_posterior,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
+        transit_geometry_messages,
     )
 except ImportError:
     from .transit_depth import (
@@ -128,6 +129,7 @@ except ImportError:
         joint_transit_depth_posterior,
         planet_dict_transit_errors,
         planet_dict_transit_parameters,
+        transit_geometry_messages,
     )
 
 
@@ -3101,6 +3103,11 @@ class OutputFiles:
         params_num["Force inclination/impact-parameter fit"] = bool(getattr(self.fit, 'force_fit_inclination', False))
         if geometry_information:
             params_num["Pre-UltraNest geometry information"] = geometry_information
+        geometry_note, geometry_warning = transit_geometry_messages(self.fit)
+        if geometry_note:
+            params_num["Transit geometry note"] = geometry_note
+        if geometry_warning:
+            params_num["Transit geometry warning"] = geometry_warning
         if getattr(self.fit, 'lm_boundary_scout_adjusted', False):
             params_num["Pre-UltraNest LM boundary scout expanded parameters"] = ", ".join(
                 str(key) for key in (getattr(self.fit, 'lm_boundary_scout_expanded_keys', []) or [])

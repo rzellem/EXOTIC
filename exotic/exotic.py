@@ -260,9 +260,9 @@ except ImportError:  # package import
         write_differential_magnitude_csv,
     )
 try:
-    from transit_depth import fit_transit_depth_summary
+    from transit_depth import fit_transit_depth_summary, transit_geometry_messages
 except ImportError:
-    from .transit_depth import fit_transit_depth_summary
+    from .transit_depth import fit_transit_depth_summary, transit_geometry_messages
 try:
     from plate_status import PlateStatus
 except ImportError:
@@ -42242,6 +42242,11 @@ def _main_impl():
                 log_info(f"                Transit detection QC: {qc_status}")
         if np.isfinite(qc_ktmf_metric):
             log_info(f"                             KTMF: {qc_ktmf_metric:.2f} / 5.00")
+        geometry_note, geometry_warning = transit_geometry_messages(myfit)
+        if geometry_note:
+            log_info(f"            Transit geometry note: {geometry_note}")
+        if geometry_warning:
+            log_info(f"         Transit geometry warning: {geometry_warning}", warn=True)
         empirical_uncertainty = getattr(myfit, 'empirical_transit_uncertainty', None)
         if not isinstance(empirical_uncertainty, dict) or not empirical_uncertainty.get('available'):
             empirical_uncertainty = fit_empirical_transit_uncertainty(myfit)

@@ -435,14 +435,30 @@ def calculate_timestamp_tmid_difference(fit, selections):
             res = np.append(res, np.log(duration/context['expected_duration'])/context['sigma_log_duration'])
         return res
 
+    # Trial orbits that miss the star have no transit duration (NaN). A line search that lands on one can end
+    # the fit there, far from the solution, so such trials get a very poor but finite score instead.
+    no_transit_penalty = 1e30
+
+    def objective(point, timestamps):
+        value = float(np.sum(residual(point, timestamps)**2))
+        return value if np.isfinite(value) else no_transit_penalty
+
     fitted = {}
     for kind,timestamps in times.items():
         # Adaptive exposure integration can introduce tiny model discontinuities
         # at its existing tolerance. Use a derivative-free optimizer for both
         # series rather than finite differences of that production model.
-        solution = minimize(lambda point: float(np.sum(residual(point, timestamps)**2)),
+        solution = minimize(lambda point: objective(point, timestamps),
                             x0=x0.copy(), method='Powell', bounds=[(0.,1.)]*len(keys),
                             options={'ftol':1e-10, 'xtol':1e-8})
+        # Bounded line searches scan the whole allowed range and can finish worse than they started. Nelder-Mead
+        # keeps its best point, so from the same start it cannot.
+        if not solution.fun <= objective(x0, timestamps):
+            solution = minimize(lambda point: objective(point, timestamps),
+                                x0=x0.copy(), method='Nelder-Mead', bounds=[(0.,1.)]*len(keys),
+                                options={'fatol':1e-8, 'xatol':1e-8, 'maxiter':1000*len(keys), 'maxfev':1000*len(keys)})
+        if not np.isfinite(solution.fun) or solution.fun >= no_transit_penalty:
+            return dict(unavailable, status='failed', reason=f'The {kind} refit found no orbit with a finite likelihood.')
         params = physical(solution.x)
         fitted[kind] = {'tmid_bjd_tdb':params['tmid'], 'parameters':params,
                         'objective_chisquare_including_duration_prior':float(solution.fun),

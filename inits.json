@@ -74,15 +74,15 @@
         "Decimal Format": "Leading zero must be included when appropriate (Ex: 0.32, .32 or 00.32 causes errors.)."
     },
     "user_info": {
-        "Directory with FITS files": "/Users/rzellem/Documents/EXOTIC/sample-data/HatP32Dec202017",
-        "Directory to Save Plots": "/Users/rzellem/Documents/EXOTIC/sample-data/",
+        "Directory with FITS files": "sample-data/HatP32Dec202017",
+        "Directory to Save Plots": "sample-data/",
         "Directory of Flats": null,
         "Directory of Darks": null,
         "Directory of Biases": null,
         "AAVSO Observer Code (blank if none)": "RTZ",
         "Secondary Observer Codes (blank if none)": "",
         "Observatory Full Title": "",
-        "Observation date": "17-December-2017",
+        "Observation date": "20-December-2017",
         "Obs. Latitude": "+32.41638889",
         "Obs. Longitude": "-110.73444444",
         "Obs. Elevation (meters)": 2616,
@@ -132,7 +132,7 @@
     },
     "optional_info": {
         "quick_look_mode": false,
-        "Pre-reduced File:": "/sample-data/NormalizedFlux_HAT-P-32 b_December 17, 2017.txt",
+        "Pre-reduced File:": "sample-data/working_artifacts/NormalizedFlux_HAT-P-32b_20-December-2017.txt",
         "Pre-reduced File Time Format (BJD_TDB, JD_UTC, MJD_UTC)": "BJD_TDB",
         "Pre-reduced File Units of Flux (flux, magnitude, millimagnitude)": "flux",
         "Filter Minimum Wavelength (nm)": null,

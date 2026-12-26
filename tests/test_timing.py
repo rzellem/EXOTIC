@@ -270,6 +270,76 @@ def test_calculated_tmid_difference_fits_both_series_without_changing_production
     assert result['production_fit_changed'] is False
 
 
+def _paired_timestamp_fit(duration_prior=True, start_inc=88.):
+    """A real transit fit whose search box includes orbits that miss the star, where the duration is undefined."""
+    from types import SimpleNamespace
+    from exotic.api.elca import transit, transit_duration
+    tmid = 2461399.836
+    truth = {'rprs': .13, 'ars': 12.7, 'per': 4.618, 'inc': 87.5, 'ecc': .074, 'omega': -75., 'tmid': tmid,
+             'u0': .6, 'u1': 0., 'u2': 0., 'u3': 0., 'a1': 1., 'a2': 0.}
+    time = tmid + np.linspace(-.12, .08, 90)
+    data = transit(time, truth) + np.random.default_rng(3).normal(0, .002, len(time))
+    bounds = {'rprs': [.05, .25], 'tmid': [tmid - .1, tmid + .1], 'ars': [8., 18.], 'inc': [80., 90.]}
+    context = {'time': time, 'base_physical': dict(truth), 'data': data, 'inverse_dataerr': np.full(len(time), 500.),
+               'centered_airmass': np.zeros(len(time)), 'free_flux_baseline_key': None, 'uses_fixed_flux_baseline': True,
+               'fixed_flux_baseline_value': 1., 'has_free_flux_baseline': False, 'duration_prior_valid': duration_prior,
+               'expected_duration': transit_duration(truth), 'sigma_log_duration': .15}
+    fit = SimpleNamespace(parameters=dict(truth, inc=start_inc), orbital_likelihood_context=context, sampled_keys=list(bounds),
+                          sample_bounds=bounds, bounds=bounds, _transit_model=transit)
+    selections = [{'bjd_tdb': float(t), 'mjd_date_comparison': {'date_obs_bjd_tdb': float(t),
+                                                                'mjd_obs_bjd_tdb': float(t + 10 / 86400)}} for t in time]
+    return fit, selections, tmid
+
+
+def test_timestamp_refit_survives_trial_orbits_that_miss_the_star():
+    from exotic.api.elca import transit_duration
+    from exotic.timing import calculate_timestamp_tmid_difference
+    fit, selections, tmid = _paired_timestamp_fit()
+    assert np.isnan(transit_duration(dict(fit.parameters, inc=80.)))  # the box does reach such orbits
+
+    result = calculate_timestamp_tmid_difference(fit, selections)
+
+    assert result['status'] == 'calculated'
+    for kind in ('date_obs', 'mjd_obs'):
+        assert result[kind]['optimizer_success'] is True
+        assert result[kind]['tmid_bjd_tdb'] == pytest.approx(tmid, abs=2 / 1440)
+    assert result['date_obs_minus_mjd_obs_seconds'] == pytest.approx(-10, abs=1)
+
+
+def test_timestamp_refit_never_ends_worse_than_the_production_solution(monkeypatch):
+    import scipy.optimize
+    from exotic.timing import calculate_timestamp_tmid_difference
+    fit, selections, tmid = _paired_timestamp_fit(start_inc=87.5)
+    real_minimize = scipy.optimize.minimize
+
+    def powell_that_wanders_off(objective, x0, method, **kwargs):
+        if method != 'Powell':
+            return real_minimize(objective, x0=x0, method=method, **kwargs)
+        away = np.array([.5, .1, .5, .9])
+        return scipy.optimize.OptimizeResult(x=away, fun=objective(away), success=True, message='', nfev=1)
+
+    monkeypatch.setattr(scipy.optimize, 'minimize', powell_that_wanders_off)
+
+    result = calculate_timestamp_tmid_difference(fit, selections)
+
+    for kind in ('date_obs', 'mjd_obs'):
+        assert result[kind]['tmid_bjd_tdb'] == pytest.approx(tmid, abs=2 / 1440)
+    assert result['date_obs_minus_mjd_obs_seconds'] == pytest.approx(-10, abs=1)
+
+
+def test_timestamp_refit_without_a_usable_solution_is_not_reported_as_calculated():
+    import json
+    from exotic.timing import calculate_timestamp_tmid_difference
+    fit, selections, _ = _paired_timestamp_fit()
+    fit._transit_model = lambda times, params: np.full(len(times), np.nan)
+
+    result = calculate_timestamp_tmid_difference(fit, selections)
+
+    assert result['status'] == 'failed'
+    assert 'date_obs' not in result and 'date_obs_minus_mjd_obs_seconds' not in result
+    json.dumps(result, allow_nan=False)
+
+
 def test_reported_timestamp_summary_names_report_without_local_folder(tmp_path):
     from exotic.timing import timing_reporting_metadata
     report = tmp_path / 'TimestampSelection.json'

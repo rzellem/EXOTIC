@@ -37,14 +37,14 @@
 # ########################################################################### #
 import json
 import numpy as np
-import os
-import urllib
+from urllib.parse import urljoin
+from urllib.request import urlopen
 
-base_uri = "https://exoplanets.nasa.gov/watch_results/"
+base_uri = "https://epw.ipac.caltech.edu/results/"
 
 
 class ExoplanetWatch():
-    url = 'https://exoplanets.nasa.gov/api/v1/exoplanet_watch_results/?per_page=-1&order=planet_name+asc'
+    url = urljoin(base_uri, 'datasets/exoplanet_watch_results.json')
     def __init__(self) -> None:
         '''An interface to the Exoplanet Watch Results Database
 
@@ -57,9 +57,9 @@ class ExoplanetWatch():
         '''        
 
         # download the results JSON
-        r = urllib.request.urlopen(self.url)
-        jdata = json.loads(r.read().decode(r.info().get_param('charset') or 'utf-8'))
-        self.alldata = jdata['items']
+        with urlopen(self.url) as response:
+            targets = json.load(response)['targets']
+        self.alldata = [{target['name']: target} for target in targets]
 
         # list targets
         self.target_list = [list(item.keys())[0] for item in self.alldata]
@@ -107,8 +107,8 @@ class ExoplanetWatchTarget():
                 ExoplanetWatchObservation(self.name, result['observations'][i]))
 
         try:
-            self.ephemeris['ephemeris_url'] = os.path.join(base_uri,
-                self.ephemeris['files']['file_oc_png'][2:])
+            self.ephemeris['ephemeris_url'] = urljoin(base_uri,
+                self.ephemeris['files']['file_oc_png'])
         except:
             # 'files' usually don't exist if there is no ephemeris data
             pass
@@ -143,8 +143,8 @@ class ExoplanetWatchObservation():
         self.secondary_obscodes = observation['secondary_obscodes']
         self.errors = translate_keys(check4floats(observation['errors']))
         self.parameters = translate_keys(check4floats(observation['parameters']))
-        self.lightcurve_url = os.path.join(base_uri,self.files['file_lc_png'][2:])
-        self.posterior_url = os.path.join(base_uri,self.files['file_po_png'][2:])
+        self.lightcurve_url = urljoin(base_uri, self.files['file_lc_png'])
+        self.posterior_url = urljoin(base_uri, self.files['file_po_png'])
 
     def __str__(self) -> str:
         return f"{self.name} light curve @ {self.parameters['Tc']:.4f}"
@@ -165,9 +165,11 @@ class ExoplanetWatchObservation():
         -------
         (time, flux, fluxerr, airmass, airmass_detrend) : tuple of numpy arrays
         """
-        r = urllib.request.urlopen(
-            os.path.join(base_uri,self.files['file_data_json'][2:]))
-        jdata = json.loads(r.read().decode(r.info().get_param('charset') or 'utf-8'))
+        # The catalog lists JSON alongside the plots under ./formats/, but
+        # the results page links the downloadable photometry under ./datasets/.
+        path = self.files['file_data_json'].replace('./formats/', './datasets/', 1)
+        with urlopen(urljoin(base_uri, path)) as response:
+            jdata = json.load(response)
         return np.array(jdata[1:],dtype=float).T
 
 

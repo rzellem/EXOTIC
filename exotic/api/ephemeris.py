@@ -45,7 +45,11 @@ import numpy as np
 from itertools import cycle
 import statsmodels.api as sm
 import matplotlib.pyplot as plt
-from astropy.timeseries import LombScargle
+try:
+    from ._timing import plot_periodogram, plot_timing_bands
+except ImportError:
+    from _timing import plot_periodogram, plot_timing_bands
+
 try:
     from ultranest import ReactiveNestedSampler
 except ImportError:
@@ -55,6 +59,11 @@ try:
     from plotting import corner
 except ImportError:
     from .plotting import corner
+
+try:
+    from ultranest_utils import run_reactive_sampler
+except ImportError:
+    from .ultranest_utils import run_reactive_sampler
 
 
 class ephemeris_fitter(object):
@@ -66,7 +75,7 @@ class ephemeris_fitter(object):
         Parameters
         ----------
         data : array
-            Data to fit.
+            Mid-times in days on one common time scale. No conversion is performed.
         dataerr : array
             Error on data.
         bounds : dict, optional
@@ -81,7 +90,7 @@ class ephemeris_fitter(object):
             self.labels = np.array(labels)
         else:
             self.labels = np.array(["Data"]*len(data))
-        self.prior = prior.copy()  # dict {'P':(0.1,0.5), 'T0':(0,1), (value, uncertainty)}
+        self.prior = prior.copy() if prior else None
         self.verbose = verbose
 
         # if no bounds use prior
@@ -96,32 +105,32 @@ class ephemeris_fitter(object):
 
     def fit_nested(self):
         """ Fit a linear model to data using nested sampling. """
-        # order matters :/
-        freekeys = list(self.bounds.keys())
+        freekeys = ['P', 'T0']
         boundarray = np.array([self.bounds[k] for k in freekeys])
         bounddiff = np.diff(boundarray, 1).reshape(-1)
         self.epochs = np.round((self.data - np.mean(self.bounds['T0'])) / np.mean(self.bounds['P']))
 
         def loglike(pars):
             # chi-squared
-            model = pars[0] * self.epochs + pars[1]
-            return -0.5 * np.sum(((self.data - model) / self.dataerr) ** 2)
+            data = np.asarray(self.data, dtype=float)
+            dataerr = np.asarray(self.dataerr, dtype=float)
+            pars_array = np.asarray(pars, dtype=float)
+            if pars_array.ndim == 2:
+                model = pars_array[:, 0, None] * self.epochs[None, :] + pars_array[:, 1, None]
+                return -0.5 * np.sum(((data[None, :] - model) / dataerr[None, :]) ** 2, axis=1)
+            model = pars_array[0] * self.epochs + pars_array[1]
+            return -0.5 * np.sum(((data - model) / dataerr) ** 2)
 
         def prior_transform(upars):
             # transform unit cube to prior volume
             return (boundarray[:, 0] + bounddiff * upars)
 
-        # estimate slope and intercept
-        noop = lambda *args, **kwargs: None
-        if self.verbose:
-            self.results = ReactiveNestedSampler(freekeys, loglike, prior_transform).run(max_ncalls=4e5,
-                                                                                         min_num_live_points=420,
-                                                                                         show_status=True)
-        else:
-            self.results = ReactiveNestedSampler(freekeys, loglike, prior_transform).run(max_ncalls=4e5,
-                                                                                         min_num_live_points=420,
-                                                                                         show_status=False,
-                                                                                         viz_callback=noop)
+        sampler = ReactiveNestedSampler(freekeys, loglike, prior_transform, vectorized=True)
+        self.results = run_reactive_sampler(
+            sampler,
+            run_kwargs={"max_ncalls": int(4e5)},
+            verbose=self.verbose,
+        )
         # alloc data for best fit + error
         self.errors = {}
         self.quantiles = {}
@@ -184,77 +193,10 @@ class ephemeris_fitter(object):
         depoch = self.epochs.max() - self.epochs.min()
         ax.set_xlim([self.epochs.min() - depoch * 0.01, self.epochs.max() + depoch * 0.01])
 
-        # best fit solution
-        model = epochs * self.parameters['P'] + self.parameters['T0']
-
-        # MonteCarlo the new ephemeris for uncertainty
-        mc_m = np.random.normal(self.parameters['P'], self.errors['P'], size=10000)
-        mc_b = np.random.normal(self.parameters['T0'], self.errors['T0'], size=10000)
-        mc_model = np.expand_dims(epochs, -1) * mc_m + mc_b
-
-        # create a fill between area for uncertainty of new ephemeris
-        diff = mc_model.T - model
-
-        if show_2sigma:
-            ax.fill_between(epochs, np.percentile(diff, 2, axis=0) * 24 * 60, np.percentile(diff, 98, axis=0) * 24 * 60,
-                            alpha=0.2, color='k', label=r'Uncertainty ($\pm$ 2$\sigma$)')
-        else:
-            # show 1 sigma
-            ax.fill_between(epochs, np.percentile(diff, 36, axis=0) * 24 * 60,
-                            np.percentile(diff, 64, axis=0) * 24 * 60, alpha=0.2, color='k',
-                            label=r'Uncertainty ($\pm$ 1$\sigma$)')
-
-        # duplicate axis and plot days since mid-transit
-        ax2 = ax.twiny()
-        ax2.set_xlabel(f"Time [BJD - {self.parameters['T0']:.1f}]", fontsize=14)
-        ax2.set_xlim(ax.get_xlim())
-        xticks = ax.get_xticks()
-        dt = np.round(xticks * self.parameters['P'], 1)
-        # ax2.set_xticks(dt)
-        ax2.set_xticklabels(dt)
-
-        if ylim == 'diff':
-            ax.set_ylim([min(np.percentile(diff, 1, axis=0) * 24 * 60),
-                         max(np.percentile(diff, 99, axis=0) * 24 * 60)])
-
-        # overlay the prior ephemeris
-        if self.prior is not None:
-            # create fill between area for uncertainty of old/prior ephemeris
-            epochs_p = (np.linspace(self.data.min() - 7, self.data.max() + 7, 1000) -
-                        self.prior['T0'][0]) / self.prior['P'][0]
-            prior = epochs_p * self.prior['P'][0] + self.prior['T0'][0]
-            mc_m_p = np.random.normal(self.prior['P'][0], self.prior['P'][1], size=10000)
-            mc_b_p = np.random.normal(self.prior['T0'][0], self.prior['T0'][1], size=10000)
-            mc_model_p = np.expand_dims(epochs_p, -1) * mc_m_p + mc_b_p
-            diff_p = mc_model_p.T - model
-
-            # plot an invisible line so the 2nd axes are happy
-            ax2.plot(epochs, (model - prior) * 24 * 60, ls='--', color='r', alpha=0)
-
-            # why is this so small!?!?!? consistent to within machine precision?
-            # ax.plot(epochs, (model-prior)*24*60, ls='--', color='r')
-
-            if show_2sigma:
-                ax.fill_between(epochs, np.percentile(diff_p, 2, axis=0) * 24 * 60,
-                                np.percentile(diff_p, 98, axis=0) * 24 * 60, alpha=0.1, color='r',
-                                label=rf'{prior_name} ($\pm$ 2$\sigma$)')
-            else:
-                # show ~1 sigma
-                ax.fill_between(epochs, np.percentile(diff_p, 36, axis=0) * 24 * 60,
-                                np.percentile(diff_p, 64, axis=0) * 24 * 60, alpha=0.1, color='r',
-                                label=rf'{prior_name} ($\pm$ 1$\sigma$)')
-
-            if ylim == 'prior':
-                ax.set_ylim([min(np.percentile(diff_p, 1, axis=0) * 24 * 60),
-                             max(np.percentile(diff_p, 99, axis=0) * 24 * 60)])
-            elif ylim == 'average':
-                ax.set_ylim([0.5 * (min(np.percentile(diff, 1, axis=0) * 24 * 60) +
-                                    min(np.percentile(diff_p, 1, axis=0) * 24 * 60)),
-                             0.5 * (max(np.percentile(diff, 99, axis=0) * 24 * 60) +
-                                    max(np.percentile(diff_p, 99, axis=0) * 24 * 60))])
+        plot_timing_bands(ax, self, epochs, ['P', 'T0'], show_2sigma, prior_name, ylim)
 
         ax.axhline(0, color='black', alpha=0.5, ls='--',
-                   label="Period: {:.7f}+-{:.7f} days\nT_mid: {:.7f}+-{:.7f} BJD".format(self.parameters['P'],
+                   label="Period: {:.7f}+-{:.7f} days\nT_mid: {:.7f}+-{:.7f} days".format(self.parameters['P'],
                                                                                          self.errors['P'],
                                                                                          self.parameters['T0'],
                                                                                          self.errors['T0']))
@@ -281,7 +223,7 @@ class ephemeris_fitter(object):
         labels = []
         flabels = {
             'P': 'Period [day]',
-            'T0': 'T_mid [JD]',
+            'T0': 'T_mid [days, input scale]',
         }
         for i, key in enumerate(self.quantiles):
             labels.append(flabels.get(key, key))
@@ -333,319 +275,9 @@ class ephemeris_fitter(object):
         return fig
 
     def plot_periodogram(self, minper=0, maxper=0, minper2=0, maxper2=0):
-        """ Search the residuals for periodic signals. """
+        """Measure Fourier amplitudes in days and periods in epochs."""
+        return plot_periodogram(self, minper, maxper, minper2, maxper2)
 
-        ########################################
-        # create basis vectors for Tn = T0 + n*P
-        basis = np.ones((2, len(self.epochs)))
-        basis[1] = self.epochs
-        res_linear = sm.WLS(self.data, basis.T, weights=1.0 / self.dataerr ** 2).fit()
-        coeffs_linear = res_linear.params  # retrieve the slope and intercept
-        y_bestfit_linear = np.dot(basis.T, coeffs_linear)  # reconstruct signal
-        residuals = self.data - y_bestfit_linear
-        ########################################
-
-        # compute a period range based on nyquist frequency
-        si = np.argsort(self.epochs)
-
-        if minper == 0:
-            minper = max(3, 2. * np.diff(self.epochs[si]).min())
-        if maxper == 0:
-            maxper = (np.max(self.epochs) - np.min(self.epochs)) * 3.
-
-        # recompute on new grid
-        ls = LombScargle(self.epochs, residuals, dy=self.dataerr)
-        freq, power = ls.autopower(maximum_frequency=1. / minper, minimum_frequency=1. / maxper, nyquist_factor=2)
-
-        # Phase fold data at max peak
-        mi = np.argmax(power)
-        per = 1. / freq[mi]
-        newphase = self.epochs / per % 1
-        self.periods = 1. / freq
-        self.power = power
-
-        ########################################
-        # create basis vectors for Tn = T0 + n*P + Asin(wn) + Bcos(wn)
-        basis = np.ones((4, len(self.epochs)))
-        basis[1] = self.epochs
-        basis[2] = np.sin(2. * np.pi * self.epochs / per)
-        basis[3] = np.cos(2. * np.pi * self.epochs / per)
-
-        # perform the weighted least squares regression
-        res_first_order = sm.WLS(self.data, basis.T, weights=1.0 / self.dataerr ** 2).fit()
-        coeffs_first_order = res_first_order.params
-        y_bestfit_first_order = np.dot(basis.T, coeffs_first_order)  # reconstruct signal
-        residuals_first_order = self.data - y_bestfit_first_order
-
-        # reconstruct signal with first two terms, i.e. linear solution (T0 + n*P)
-        y_bestfit_linear_first_order = np.dot(basis[:2].T, coeffs_first_order[:2])
-        residuals_linear = self.data - y_bestfit_linear_first_order
-        ########################################
-
-        ########################################
-        # subtract first order solution from data and recompute periodogram
-        if minper2 == 0:
-            minper2 = per*2.1
-        if maxper2 == 0:
-            maxper2 = (np.max(self.epochs) - np.min(self.epochs)) * 2.
-
-        # reset minper2 if it is greater than maxper2
-        if minper2 > maxper2:
-            minper2 = 3.1
-
-        # recompute on new grid
-        ls2 = LombScargle(self.epochs, residuals_linear, dy=self.dataerr)
-
-        # search for periods greater than first order
-        freq2,power2 = ls.autopower(maximum_frequency=1./(minper2+1),
-                                    minimum_frequency=1./maxper2, nyquist_factor=2)
-
-        # TODO do a better job defining period grid, ignoring harmonics of first order solution +- 0.25 day
-
-        # find max period
-        try:
-            mi2 = np.argmax(power2)
-        except:
-            import pdb; pdb.set_trace()
-
-        per2 = 1. / freq2[mi2]
-
-        # create basis vectors for second order solution
-        basis = np.ones((6, len(self.epochs)))
-        basis[1] = self.epochs
-        basis[2] = np.sin(2. * np.pi * self.epochs / per)
-        basis[3] = np.cos(2. * np.pi * self.epochs / per)
-        basis[4] = np.sin(2. * np.pi * self.epochs / per2)
-        basis[5] = np.cos(2. * np.pi * self.epochs / per2)
-
-        # perform the weighted least squares regression
-        res_second_order = sm.WLS(self.data, basis.T, weights=1.0 / self.dataerr ** 2).fit()
-        coeffs_second_order = res_second_order.params
-        y_bestfit_second_order = np.dot(basis.T, coeffs_second_order)  # reconstruct signal
-        ########################################
-
-        # find the best bic
-        bics = [res_linear.bic, res_first_order.bic, res_second_order.bic]
-        best_bic = np.argmin(bics)
-
-        ########################################
-        # create plot
-        fig, ax = plt.subplots(4, figsize=(10, 14))
-
-        # periodogram plot for residuals
-        ax[0].semilogx(self.periods, self.power, 'k-', label='Data', zorder=5)
-        ax[0].set_xlabel("Period [epoch]", fontsize=14)
-        ax[0].set_ylabel('Power', fontsize=14)
-        ax[0].axvline(per, color='red', label=f'Period: {per:.2f} epochs', alpha=0.75, zorder=10)
-        # find power at closest period
-        idx = np.argmin(np.abs(self.periods - per))
-        per_power1 = self.power[idx]
-
-        # find power at closest period
-        idx = np.argmin(np.abs(self.periods - per2))
-        per_power2 = self.power[idx]
-
-        ax[0].set_title("Lomb-Scargle Periodogram", fontsize=18)
-        ax[0].set_xlim([minper, (np.max(self.epochs) - np.min(self.epochs)) * 3.])
-
-        # plot false alarm probability on lomb-scargle periodogram
-        fp = ls.false_alarm_probability(power.max(), method='davies')
-        fp_levels = ls.false_alarm_level([0.01, 0.05, 0.1], method='davies')
-
-        # set upper y-limit on plot
-        ax[0].set_ylim([0, self.power.max()])
-
-        # plot as horizontal line
-        ax[0].axhline(fp_levels[0], color='red', ls='--', label=f'99% FAP (Power = {fp_levels[0]:.1f})')
-
-        # plot lomb-scargle for detrended data
-        ax[0].semilogx(1. / freq2, power2 * 0.99, 'g-', alpha=0.5, label='Data - Fourier Fit 1', zorder=7)
-
-        # plot false alarm probability on lomb-scargle periodogram
-        fp = ls2.false_alarm_probability(power2.max(), method='davies')
-        fp_levels2 = ls2.false_alarm_level([0.01, 0.05, 0.1], method='davies')
-
-        # best period + false alarm for second order solution
-        ax[0].axvline(per2, color='cyan', alpha=0.5, label=f'Period: {per2:.2f} epochs', zorder=10)
-        ax[0].axhline(fp_levels2[0], color='cyan', ls='--', label=f'99% FAP (Power = {fp_levels2[0]:.1f})')
-
-        # add horizontal dotted line at zero
-        linear_label = f"Linear Fit (BIC: {res_linear.bic:.2f})"
-        if best_bic == 0:
-            linear_label += " best"
-        ax[1].axhline(0, color='black', ls='--', label=linear_label)
-
-        # super sample fourier solution for first order
-        xnew = np.linspace(self.epochs.min(), self.epochs.max(), 1000)
-        basis_new = np.ones((2, len(xnew)))
-        basis_new[0] = np.sin(2. * np.pi * xnew / per)
-        basis_new[1] = np.cos(2. * np.pi * xnew / per)
-        y_bestfit_new = np.dot(basis_new.T, coeffs_first_order[2:])  # reconstruct signal
-
-        # plot first order fourier solution
-        fourier1_label = f'Fourier Fit 1st (BIC: {res_first_order.bic:.2f})'
-        if per_power1 < fp_levels[0]:
-            fourier1_label += " below 99% FAP"
-        ax[1].plot(xnew, y_bestfit_new * 24 * 60, 'r-', label=fourier1_label, alpha=0.75)
-
-        # set up ax labels
-        ax[1].set_xlabel(f"Epochs", fontsize=14)
-        ax[1].set_ylabel("O-C [min]", fontsize=14)
-        ax[1].grid(True, ls='--')
-        depoch = self.epochs.max() - self.epochs.min()
-        ax[1].set_xlim([self.epochs.min() - depoch * 0.01, self.epochs.max() + depoch * 0.01])
-
-        # o-c time series with fourier solution
-        ax[1].errorbar(self.epochs, residuals_linear * 24 * 60,
-                       yerr=self.dataerr * 24 * 60, ls='none',
-                       marker='.', color='black', label=f'Data')
-
-        # super sample fourier solution for second order
-        xnew = np.linspace(self.epochs.min(), self.epochs.max(), 1000)
-        basis_new = np.ones((4, len(xnew)))
-        basis_new[0] = np.sin(2. * np.pi * xnew / per)
-        basis_new[1] = np.cos(2. * np.pi * xnew / per)
-        basis_new[2] = np.sin(2. * np.pi * xnew / per2)
-        basis_new[3] = np.cos(2. * np.pi * xnew / per2)
-        y_bestfit_new2 = np.dot(basis_new.T, coeffs_second_order[2:])  # reconstruct signal
-
-        # plot first order fourier solution
-        fourier2_label = f'Fourier Fit 2nd (BIC: {res_second_order.bic:.2f})'
-        if per_power2 < fp_levels2[0]:  # should be fp_levels2?
-            fourier2_label += " below 99% FAP"
-        ax[1].plot(xnew, y_bestfit_new2 * 24 * 60, 'c-', label=fourier2_label, alpha=0.75)
-
-        # set up ax labels
-        ax[1].set_xlabel(f"Epochs", fontsize=14)
-        ax[1].set_ylabel("O-C [min]", fontsize=14)
-        ax[1].grid(True, ls='--')
-        ax[1].legend(loc='best')
-        ax[0].legend(loc='best')
-
-        # plot phase folded signal for first order solution
-        xnew = np.linspace(0, per, 1000)
-        basis_new = np.ones((2, len(xnew)))
-        basis_new[0] = np.sin(2. * np.pi * xnew / per)
-        basis_new[1] = np.cos(2. * np.pi * xnew / per)
-        y_bestfit_new = np.dot(basis_new.T, coeffs_first_order[2:])  # reconstruct signal
-        xnewphase = xnew / per % 1
-        si = np.argsort(xnewphase)
-
-        # use uncertainty to derive fill between region
-        std_dev = np.sqrt(np.diagonal(res_first_order.normalized_cov_params))
-        samples_1st = []
-        samples_2nd = []
-
-        for i in range(1000):
-            coeffs_1st = res_first_order.params + np.random.normal(0, 1, res_first_order.params.shape[0]) * std_dev
-            samples_1st.append(np.dot(basis_new.T, coeffs_1st[2:]))  # TODO add in offset + period error
-        samples_1st = np.array(samples_1st)
-
-        # fill between region +/- 1 sigma
-        ax[2].fill_between(xnewphase[si],
-                           np.percentile(samples_1st, 16, axis=0)[si] * 24 * 60,
-                           np.percentile(samples_1st, 84, axis=0)[si] * 24 * 60,
-                           color='red', alpha=0.3, label='1-sigma region')
-
-        # fill for 3 sigma
-        ax[2].fill_between(xnewphase[si],
-                           np.percentile(samples_1st, 0.15, axis=0)[si] * 24 * 60,
-                           np.percentile(samples_1st, 99.85, axis=0)[si] * 24 * 60,
-                           color='red', alpha=0.1, label='3-sigma region')
-
-        # sort data in phase
-        si = np.argsort(newphase)
-
-        # plot data
-        ax[2].errorbar(self.epochs / per % 1, residuals_linear * 24 * 60,
-                       yerr=self.dataerr * 24 * 60, ls='none',
-                       marker='.', color='black', label=f'Data')
-
-        ax[2].set_xlabel(f"Phase (Period: {per:.2f} epochs)", fontsize=14)
-        ax[2].set_ylabel("O-C [min]", fontsize=14)
-        ax[2].grid(True, ls='--')
-        ax[2].legend(loc='best')
-
-        # find best fit signal with 2 periods
-        # construct basis vectors with sin and cos
-        basis2 = np.ones((5, len(self.epochs)))
-        basis2[0] = np.sin(2. * np.pi * self.epochs / per)
-        basis2[1] = np.cos(2. * np.pi * self.epochs / per)
-        basis2[2] = np.sin(2. * np.pi * self.epochs / per2)
-        basis2[3] = np.cos(2. * np.pi * self.epochs / per2)
-
-        # perform the weighted least squares regression to find second order fourier solution
-        res = sm.WLS(residuals_first_order, basis2.T, weights=1.0 / self.dataerr ** 2).fit()
-        coeffs = res.params  # retrieve the slope and intercept of the fit from res
-        self.coeffs = res.params
-        y_bestfit = np.dot(basis2.T, coeffs)
-
-        # super sample fourier solution
-        xnew = np.linspace(self.epochs.min(), self.epochs.max(), 1000)
-        basis_new = np.ones((5, len(xnew)))
-        basis_new[1] = np.sin(2. * np.pi * xnew / per)
-        basis_new[2] = np.cos(2. * np.pi * xnew / per)
-        basis_new[3] = np.sin(2. * np.pi * xnew / per2)
-        basis_new[4] = np.cos(2. * np.pi * xnew / per2)
-        y_bestfit_new = np.dot(basis_new.T, coeffs)
-        xnewphase = xnew / per2 % 1
-        si = np.argsort(xnewphase)
-
-        newphase = self.epochs / per2 % 1
-        ax[3].errorbar(newphase, residuals_first_order * 24 * 60,
-                       yerr=self.dataerr * 24 * 60, ls='none',
-                       marker='.', color='black', label=f'Data - Fourier Fit 1')
-
-        # create single sine wave from detrended data
-        basis_new = np.ones((3, len(xnew)))
-        basis_new[1] = np.sin(2. * np.pi * xnew / per)
-        basis_new[2] = np.cos(2. * np.pi * xnew / per)
-        y_best_single = np.dot(basis_new.T, coeffs[:3])
-
-        # create best double sine wave from detrended data
-        basis_new = np.ones((5, len(xnew)))
-        basis_new[1] = np.sin(2. * np.pi * xnew / per)
-        basis_new[2] = np.cos(2. * np.pi * xnew / per)
-        basis_new[3] = np.sin(2. * np.pi * xnew / per2)
-        basis_new[4] = np.cos(2. * np.pi * xnew / per2)
-        y_best_double = np.dot(basis_new.T, coeffs)
-
-        # use uncertainty to derive fill between region
-        std_dev = np.sqrt(np.diagonal(res.normalized_cov_params))
-        samples = []
-        for i in range(1000):
-            coeffs = res.params + np.random.normal(0, std_dev)
-            ynew = np.dot(basis_new.T, coeffs)
-            ynew -= y_best_single
-            samples.append(ynew)
-        samples = np.array(samples)
-
-        y_bestfit_new = y_best_double - y_best_single
-
-        ax[3].set_xlabel(f"Phase (Period: {per2:.2f} epochs)", fontsize=14)
-        ax[3].set_ylabel("Residuals [min]", fontsize=14)
-        ax[3].grid(True, ls='--')
-
-        # fill between region +/- 1 sigma
-        ax[3].fill_between(xnewphase[si],
-                           np.percentile(samples, 16, axis=0)[si] * 24 * 60,
-                           np.percentile(samples, 84, axis=0)[si] * 24 * 60,
-                           color='cyan', alpha=0.4, label='1-sigma region')
-
-        # fill for 3 sigma
-        ax[3].fill_between(xnewphase[si],
-                           np.percentile(samples, 0.15, axis=0)[si] * 24 * 60,
-                           np.percentile(samples, 99.85, axis=0)[si] * 24 * 60,
-                           color='cyan', alpha=0.2, label='3-sigma region')
-
-        ax[3].legend(loc='best')
-
-        self.best_periods = np.array([per, per2])
-        coeff1 = np.sqrt(coeffs[1]**2 + coeffs[1]**2)
-        coeff2 = np.sqrt(coeffs[3]**2 + coeffs[4]**2)
-        self.amplitudes = np.array([coeff1, coeff2])
-
-        return fig, ax
 
 class decay_fitter(object):
 
@@ -657,7 +289,7 @@ class decay_fitter(object):
         Parameters
         ----------
         data : array
-            Data to fit.
+            Mid-times in days on one common time scale. No conversion is performed.
         dataerr : array
             Error on data.
         bounds : dict, optional
@@ -671,8 +303,8 @@ class decay_fitter(object):
         if labels is not None:
             self.labels = np.array(labels)
         else:
-            self.labels = ["Data"]*len(data)
-        self.prior = prior.copy()  # dict {'m':(0.1,0.5), 'b':(0,1)}
+            self.labels = np.array(["Data"]*len(data))
+        self.prior = prior.copy() if prior else None
         self.verbose = verbose
         if bounds is None:
             # use +- 3 sigma prior as bounds
@@ -688,7 +320,7 @@ class decay_fitter(object):
     def fit_nested(self):
         """ Fit a linear model to data using nested sampling. """
 
-        freekeys = list(self.bounds.keys())
+        freekeys = ['P', 'T0', 'dPdN']
         boundarray = np.array([self.bounds[k] for k in freekeys])
         bounddiff = np.diff(boundarray, 1).reshape(-1)
 
@@ -698,24 +330,29 @@ class decay_fitter(object):
         def loglike(pars):
             # chi-squared
             # tmid = T0 + N*P + 0.5*dPdN*N**2 (eq 3 from paper)
-            model = pars[0] * self.epochs + pars[1] + 0.5 * pars[2] * self.epochs ** 2
-            return -0.5 * np.sum(((self.data - model) / self.dataerr) ** 2)
+            data = np.asarray(self.data, dtype=float)
+            dataerr = np.asarray(self.dataerr, dtype=float)
+            pars_array = np.asarray(pars, dtype=float)
+            if pars_array.ndim == 2:
+                model = (
+                    pars_array[:, 0, None] * self.epochs[None, :]
+                    + pars_array[:, 1, None]
+                    + 0.5 * pars_array[:, 2, None] * self.epochs[None, :] ** 2
+                )
+                return -0.5 * np.sum(((data[None, :] - model) / dataerr[None, :]) ** 2, axis=1)
+            model = pars_array[0] * self.epochs + pars_array[1] + 0.5 * pars_array[2] * self.epochs ** 2
+            return -0.5 * np.sum(((data - model) / dataerr) ** 2)
 
         def prior_transform(upars):
             # transform unit cube to prior volume
             return (boundarray[:, 0] + bounddiff * upars)
 
-        # estimate slope and intercept
-        noop = lambda *args, **kwargs: None
-        if self.verbose:
-            self.results = ReactiveNestedSampler(freekeys, loglike, prior_transform).run(max_ncalls=4e5,
-                                                                                         min_num_live_points=420,
-                                                                                         show_status=True)
-        else:
-            self.results = ReactiveNestedSampler(freekeys, loglike, prior_transform).run(max_ncalls=4e5,
-                                                                                         min_num_live_points=420,
-                                                                                         show_status=False,
-                                                                                         viz_callback=noop)
+        sampler = ReactiveNestedSampler(freekeys, loglike, prior_transform, vectorized=True)
+        self.results = run_reactive_sampler(
+            sampler,
+            run_kwargs={"max_ncalls": int(4e5)},
+            verbose=self.verbose,
+        )
         # alloc data for best fit + error
         self.errors = {}
         self.quantiles = {}
@@ -780,82 +417,10 @@ class decay_fitter(object):
         depoch = self.epochs.max() - self.epochs.min()
         #ax.set_xlim([self.epochs.min() - depoch * 0.01, self.epochs.max() + depoch * 0.01])
 
-        # best fit solution
-        model = epochs * self.parameters['P'] + self.parameters['T0']
-        # nl_model = epochs * self.parameters['P'] + self.parameters['T0'] + 0.5 * self.parameters['dPdN'] * epochs ** 2
+        plot_timing_bands(ax, self, epochs, ['P', 'T0', 'dPdN'], show_2sigma, prior_name, ylim)
 
-        # MonteCarlo the new ephemeris for uncertainty
-        mc_m = np.random.normal(self.parameters['P'], self.errors['P'], size=10000)
-        mc_b = np.random.normal(self.parameters['T0'], self.errors['T0'], size=10000)
-        mc_dPdN = np.random.normal(self.parameters['dPdN'], self.errors['dPdN'], size=10000)
-        mc_model = np.expand_dims(epochs, -1) * mc_m + mc_b + 0.5 * mc_dPdN * np.expand_dims(epochs, -1) ** 2
-
-        # create a fill between area for uncertainty of new ephemeris
-        diff = mc_model.T - model
-
-        if show_2sigma:
-            ax.fill_between(epochs, np.percentile(diff, 2, axis=0) * 24 * 60, np.percentile(diff, 98, axis=0) * 24 * 60,
-                            alpha=0.2, color='k', label=r'Uncertainty ($\pm$ 2$\sigma$)')
-        else:
-            # show 1 sigma
-            ax.fill_between(epochs, np.percentile(diff, 36, axis=0) * 24 * 60,
-                            np.percentile(diff, 64, axis=0) * 24 * 60, alpha=0.2, color='k',
-                            label=r'Uncertainty ($\pm$ 1$\sigma$)')
-
-        # duplicate axis and plot days since mid-transit
-        ax2 = ax.twiny()
-        ax2.set_xlabel(f"Time [BJD - {self.parameters['T0']:.1f}]", fontsize=14)
-        ax2.set_xlim(ax.get_xlim())
-        xticks = ax.get_xticks()
-        dt = np.round(xticks * self.parameters['P'], 1)
-        # ax2.set_xticks(dt)
-        ax2.set_xticklabels(dt)
-
-        if ylim == 'diff':
-            ax.set_ylim([min(np.percentile(diff, 1, axis=0) * 24 * 60),
-                         max(np.percentile(diff, 99, axis=0) * 24 * 60)])
-
-        # overlay the prior ephemeris
-        if self.prior is not None:
-            # create fill between area for uncertainty of old/prior ephemeris
-            epochs_p = (np.linspace(self.data.min() - 7, self.data.max() + 365*5, 1000) -
-                        self.prior['T0'][0]) / self.prior['P'][0]
-            prior = epochs_p * self.prior['P'][0] + self.prior['T0'][0]
-            mc_m_p = np.random.normal(self.prior['P'][0], self.prior['P'][1], size=10000)
-            mc_b_p = np.random.normal(self.prior['T0'][0], self.prior['T0'][1], size=10000)
-            #mc_dPdN_p = np.random.normal(self.prior['dPdN'][0], self.prior['dPdN'][1], size=10000)
-            mc_model_p = np.expand_dims(epochs_p, -1) * mc_m_p + mc_b_p #+ 0.5 * mc_dPdN_p * np.expand_dims(epochs_p, -1) ** 2
-            diff_p = mc_model_p.T - model
-
-            # plot an invisible line so the 2nd axes are happy
-            ax2.plot(epochs, (model - prior) * 24 * 60, ls='--', color='r', alpha=0)
-
-            # why is this so small!?!?!? consistent to within machine precision?
-            # ax.plot(epochs, (model-prior)*24*60, ls='--', color='r')
-
-            if show_2sigma:
-                ax.fill_between(epochs, np.percentile(diff_p, 2, axis=0) * 24 * 60,
-                                np.percentile(diff_p, 98, axis=0) * 24 * 60, alpha=0.1, color='r',
-                                label=rf'{prior_name} ($\pm$ 2$\sigma$)')
-            else:
-                # show ~1 sigma
-                ax.fill_between(epochs, np.percentile(diff_p, 36, axis=0) * 24 * 60,
-                                np.percentile(diff_p, 64, axis=0) * 24 * 60, alpha=0.1, color='r',
-                                label=rf'{prior_name} ($\pm$ 1$\sigma$)')
-
-            if ylim == 'prior':
-                ax.set_ylim([min(np.percentile(diff_p, 1, axis=0) * 24 * 60),
-                             max(np.percentile(diff_p, 99, axis=0) * 24 * 60)])
-            elif ylim == 'average':
-                ax.set_ylim([0.5 * (min(np.percentile(diff, 1, axis=0) * 24 * 60) +
-                                    min(np.percentile(diff_p, 1, axis=0) * 24 * 60)),
-                             0.5 * (max(np.percentile(diff, 99, axis=0) * 24 * 60) +
-                                    max(np.percentile(diff_p, 99, axis=0) * 24 * 60))])
-
-        
-        # constant period model
         ax.axhline(0, color='black', alpha=0.5, ls='--',
-                   label="Period: {:.7f}+-{:.7f} days\nT_mid: {:.7f}+-{:.7f} BJD".format(self.parameters['P'],
+                   label="Period: {:.7f}+-{:.7f} days\nT_mid: {:.7f}+-{:.7f} days".format(self.parameters['P'],
                                                                                          self.errors['P'],
                                                                                          self.parameters['T0'],
                                                                                          self.errors['T0']))
@@ -881,7 +446,7 @@ class decay_fitter(object):
         labels = []
         flabels = {
             'P': 'Period [day]',
-            'T0': 'T_mid [JD]',
+            'T0': 'T_mid [days, input scale]',
             'dPdN': 'dPdN [day/epoch]'
         }
         for i, key in enumerate(self.quantiles):
@@ -938,6 +503,8 @@ class decay_fitter(object):
 
 if __name__ == "__main__":
 
+    # Supply one time standard throughout. No time conversion is performed.
+    # Omit ETD rows whose reference frame and time scale have not been verified.
     Tc = np.array([ # measured mid-transit times
         #Exoplanet Watch transit times array
         2457025.7867,2457347.7655,2457694.8263,2458112.8495,2458492.6454,2459532.7834,2459604.81036,2459604.8137,2459614.6365,2459616.8209,
@@ -965,30 +532,7 @@ if __name__ == "__main__":
         2458467.557,2458471.923,2458478.472,2458479.564,2458490.477,2458494.843,2458501.39,2458501.392,2458506.848,2458536.315,2458537.408,
         2458871.382,2458880.113,2458883.384,2458893.209,2458903.032,2459088.575,2459148.602,2459156.242,2459157.334,2459190.076,2459194.441,
         2459194.443,2459196.623,2459197.717,2459204.264,
-
-        #ETD mid transit times array
-        2454508.976854,2454836.403393,2454840.768603,2454840.771193,2454908.437992,2454931.358182,2455164.923956,2455164.924316,2455172.561816,2455172.562786,
-        2455198.756735,2455230.406730,2455254.418870,2455256.596033,2455265.334053,2455506.533285,2455509.808915,2455519.632074,2455532.729964,2455541.461084,
-        2455576.387242,2455577.475172,2455577.476782,2455577.477112,2455578.568422,2455593.850192,2455600.398282,2455601.489211,2455603.671161,2455612.400801,
-        2455612.401321,2455615.675911,2455647.328760,2455857.973783,2455857.973783,2455867.797832,2455873.253612,2455877.618482,2455877.619162,2455889.623302,
-        2455899.448441,2455899.451251,2455900.539781,2455904.905271,2455905.995241,2455912.544561,2455912.544561,2455913.636131,2455914.726741,2455922.370121,
-        2455928.913321,2455936.552560,2455936.561520,2455937.645430,2455938.738730,2455946.383030,2455947.468480,2455949.650900,2455949.650900,2455950.742510,
-        2455957.287600,2455957.294400,2455957.296780,2455957.296780,2455961.659130,2455962.749930,2455970.392369,2455982.394919,2455993.309869,2455993.313119,
-        2455994.398719,2455994.399359,2456003.129689,2456003.130169,2456005.315328,2456222.509695,2456246.516835,2456249.793845,2456269.425195,2456271.623265,
-        2456296.724384,2456304.364534,2456304.365804,2456304.367454,2456304.367784,2456329.469294,2456364.392544,2456584.860173,2456595.772813,2456596.866383,
-        2456604.503073,2456608.869564,2456616.511354,2456626.333324,2456627.429034,2456628.515004,2456628.517074,2456630.699754,2456639.430344,2456639.432894,
-        2456640.522554,2456641.610274,2456650.341584,2456663.443614,2456688.544734,2456722.372535,2456722.382615,2456734.383505,2456734.388675,2456746.385515,
-        2456746.391885,2456927.546138,2456950.485119,2456960.306869,2456963.578439,2456963.578959,2456963.582479,2456986.501140,2456998.508180,2456998.508180,
-        2457032.333311,2457033.433561,2457069.448912,2457080.367572,2457080.367572,2457092.368353,2457344.486723,2457344.488693,2457345.578813,2457345.579833,
-        2457356.493733,2457357.585013,2457357.586493,2457368.498964,2457368.499654,2457369.589474,2457379.414424,2457379.414424,2457414.334726,2457426.343356,
-        2457451.447237,2457474.364078,2457474.364348,2457486.371248,2457668.637786,2457726.484138,2457749.405049,2457750.494949,2457751.585649,2457751.586939,
-        2457757.043281,2457758.134851,2457760.317471,2457760.318171,2457761.408951,2457770.140361,2457772.327372,2457773.415162,2457774.506522,2457809.431273,
-        2457809.435043,2457832.350874,2458087.745843,2458096.474134,2458109.571734,2458131.400315,2458396.615162,2458396.617562,2458411.896052,2458455.554593,
-        2458457.734253,2458479.568743,2458489.383454,2458489.387804,2458490.477904,2458490.482824,2458501.391674,2458501.392014,2458501.396544,2458513.402254,
-        2458537.407634,2458538.507734,2458837.550156,2458848.461686,2458859.375956,2458860.465876,2458860.469616,2458871.379136,2458871.382556,2458872.470796,
-        2458883.387165,2458883.389555,2458884.478175,2458884.478425,2458884.479455,2458906.306925,2458930.332215,2459147.510251,2459171.522921,2459172.608741,
-        2459172.617851,2459183.531910,2459193.352480,2459194.442340,2459194.443610,2459196.623950,2459197.719250,2459220.632699,2459242.461499,2459265.384258,
-        2459265.384318,2459505.495609,2459553.514627,2459553.515137,2459564.427746,2459565.520376,2459566.615006,2459576.438096])
+    ])
 
     Tc_error = np.array([
         0.0039,0.0058,0.0054,0.0022,0.0065,0.0024,0.00091,0.00097,0.0022,0.0018,
@@ -1016,30 +560,7 @@ if __name__ == "__main__":
         0.00026,0.0006,0.0006,0.0008,0.0003,0.0009,0.0003,0.00044,0.0008,0.0007,0.0009,
         0.0003,0.0007,0.0005,0.0003,0.0013,0.0007,0.0003,0.0004,0.0003,0.0012,0.0006,
         0.0005,0.0013,0.0004,
-
-        #ETD error array
-        0.000200,0.000600,0.000470,0.001000,0.001000,0.000980,0.001490,0.001290,0.000440,0.000140,
-        0.001410,0.000110,0.000140,0.000590,0.001290,0.001120,0.000870,0.000700,0.000350,0.000500,
-        0.001350,0.000380,0.000690,0.000850,0.000820,0.000470,0.000420,0.001090,0.000940,0.000830,
-        0.000780,0.000540,0.001730,0.000710,0.000710,0.000750,0.001260,0.000920,0.001290,0.000730,
-        0.000630,0.000570,0.000380,0.001030,0.001350,0.000570,0.000570,0.000780,0.000470,0.000900,
-        0.000730,0.000910,0.001230,0.001190,0.000720,0.000770,0.001020,0.000590,0.000590,0.000660,
-        0.001100,0.001040,0.000570,0.000570,0.001070,0.001320,0.000860,0.001160,0.000600,0.000760,
-        0.000680,0.000760,0.000630,0.000600,0.000440,0.000810,0.000740,0.000670,0.000900,0.000550,
-        0.000520,0.001460,0.000890,0.001560,0.000580,0.001640,0.001170,0.000510,0.000960,0.000510,
-        0.000920,0.000710,0.000900,0.000510,0.001050,0.000970,0.000880,0.000440,0.000740,0.000680,
-        0.000820,0.000800,0.001040,0.000760,0.000540,0.000890,0.001080,0.001120,0.000730,0.001390,
-        0.001410,0.001640,0.000740,0.000570,0.000930,0.000890,0.000610,0.000510,0.001450,0.001450,
-        0.001130,0.000460,0.000510,0.001190,0.001190,0.000600,0.000650,0.001070,0.001090,0.000490,
-        0.000610,0.000520,0.000430,0.000580,0.000460,0.000340,0.000890,0.000890,0.001310,0.000650,
-        0.000860,0.000770,0.000550,0.001350,0.000820,0.000550,0.000840,0.000530,0.000940,0.000720,
-        0.000370,0.000520,0.000670,0.001030,0.000630,0.000330,0.000990,0.000550,0.000620,0.000720,
-        0.000940,0.000580,0.000350,0.000570,0.001380,0.000640,0.001180,0.000700,0.000700,0.000710,
-        0.000550,0.000580,0.000680,0.001030,0.000860,0.000850,0.000300,0.000760,0.000680,0.000820,
-        0.000610,0.001450,0.000730,0.000700,0.001350,0.000820,0.000670,0.000940,0.000490,0.001130,
-        0.000540,0.000540,0.000700,0.000790,0.000840,0.000600,0.000520,0.000730,0.000640,0.001020,
-        0.000780,0.000610,0.001330,0.000770,0.000610,0.000520,0.001130,0.001130,0.000530,0.000780,
-        0.000420,0.001250,0.000380,0.000720,0.000860,0.000470,0.000950,0.000540])
+    ])
 
     labels = np.full(len(Tc), 'Data')
 

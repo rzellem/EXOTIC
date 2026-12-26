@@ -375,6 +375,29 @@ def test_plate_solution_writes_wcs_file(tmp_path, monkeypatch):
     assert header['CTYPE2'] == 'DEC--TAN'
 
 
+def test_plate_solution_writes_wcs_file_when_server_returns_image_size(tmp_path, monkeypatch):
+    fits_path = _create_test_fits(tmp_path)
+    (tmp_path / 'working_artifacts').mkdir(exist_ok=True)
+    before = getheader(fits_path)
+    header = {
+        'WCSAXES': 2, 'NAXIS1': before['NAXIS1'], 'NAXIS2': before['NAXIS2'],
+        'CTYPE1': 'RA---TAN', 'CTYPE2': 'DEC--TAN', 'CUNIT1': 'deg', 'CUNIT2': 'deg',
+        'CRVAL1': 61.169, 'CRVAL2': -19.035, 'CRPIX1': 20.5, 'CRPIX2': 20.5,
+        'CD1_1': -0.0014, 'CD1_2': 0.0, 'CD2_1': 0.0, 'CD2_2': 0.0014,
+    }
+    solver = NextAstroPlateSolution(file=str(fits_path), directory=str(tmp_path))
+    monkeypatch.setattr(solver, '_generate_source_list', lambda: {'x': [1.0], 'y': [1.0], 'flux': [1.0]})
+    monkeypatch.setattr(solver, '_submit_solve_request', lambda source_list: 'request-1')
+    monkeypatch.setattr('exotic.api.plate_solution.requests.get', lambda *args, **kwargs: DummyResponse(
+        {'status': 'solved', 'solution': {'wcs_header': header}}))
+
+    written = getheader(solver.plate_solution())
+
+    assert (written['NAXIS1'], written['NAXIS2']) == (before['NAXIS1'], before['NAXIS2'])
+    assert written['CRVAL1'] == 61.169
+    assert written['CD2_2'] == 0.0014
+
+
 def test_plate_solution_logs_json_via_message_logger_when_fail_warnings_suppressed(tmp_path, monkeypatch):
     fits_path = _create_test_fits(tmp_path)
     (tmp_path / "working_artifacts").mkdir()

@@ -410,6 +410,11 @@ class NextAstroPlateSolution(_SourceListExtractor):
             return self._fail(failure)
 
         wcs_file = Path(self.directory) / "working_artifacts" / "wcs.fits"
+        # The server also returns the image size as NAXIS1/NAXIS2. astropy sets
+        # these cards from the data, and refuses to write the file if a copy
+        # already sits elsewhere in the header.
+        for key in ('NAXIS1', 'NAXIS2'):
+            wcs_header.remove(key, ignore_missing=True)
         hdu = PrimaryHDU(data=getdata(filename=self.file), header=wcs_header)
         hdu.writeto(wcs_file, overwrite=True)
         self._emit_debug("WCS file creation successful.")

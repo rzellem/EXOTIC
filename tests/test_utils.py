@@ -538,6 +538,19 @@ class TestProcessLatLong:
         assert self._EXPECTED_LONGITUDE_RESULT == process_lat_long("+152:30:36", "longitude")
         assert self._EXPECTED_LATITUDE_RESULT == process_lat_long("+37:2:24", "latitude")
 
+    @pytest.mark.parametrize("coordinate_type", ("latitude", "longitude"))
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        (
+            ("-0:30:00", -0.5),
+            ("-0:00:36", -0.01),
+            ("+0:30:00", 0.5),
+            ("-1:30:00", -1.5),
+        ),
+    )
+    def test_process_lat_long_preserves_sexagesimal_sign(self, coordinate_type, value, expected):
+        assert float(process_lat_long(value, coordinate_type)) == pytest.approx(expected)
+
     @pytest.mark.parametrize(
         ("value", "coordinate_type", "expected"),
         (

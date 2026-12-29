@@ -247,6 +247,34 @@ def test_lc_fitter_lm_minimizes_normalized_residuals_and_reports_covariance(monk
     assert fit.errors["tmid"] > 0
 
 
+def test_lc_fitter_bic_is_chi2_plus_parameter_penalty(monkeypatch, tmp_path):
+    elca = load_elca_with_stubs(monkeypatch, tmp_path)
+    prior = make_prior()
+    time = np.linspace(-0.04, 0.04, 161)
+    airmass = np.zeros_like(time)
+    dataerr = np.full_like(time, 8e-4)
+    rng = np.random.default_rng(4096)
+    data = elca.transit(time, prior) + rng.normal(0.0, dataerr)
+    bounds = {"rprs": [0.08, 0.12], "tmid": [-0.01, 0.01]}
+
+    good = elca.lc_fitter(
+        time, data, dataerr, airmass, prior.copy(), bounds, mode="lm", verbose=False,
+    )
+    # Same model and parameter count, but a wrong fixed transit depth.
+    poor_prior = prior.copy()
+    poor_prior["rprs"] = 0.07
+    poor = elca.lc_fitter(
+        time, data, dataerr, airmass, poor_prior, {"tmid": [-0.01, 0.01], "inc": [88.0, 90.0]},
+        mode="lm", verbose=False,
+    )
+
+    for fit in (good, poor):
+        expected = fit.chi2 + len(fit.bounds) * np.log(len(fit.time))
+        assert fit.bic == pytest.approx(expected)
+    assert poor.chi2 > good.chi2
+    assert poor.bic > good.bic
+
+
 @pytest.mark.parametrize("time", [
     np.linspace(-0.035, -0.002, 90),
     np.linspace(0.007, 0.040, 90),

@@ -17786,6 +17786,22 @@ def check_target_pixel_wcs(input_x_pixel, input_y_pixel, info_dict, ra_list, dec
                              input_psf_quality_score=input_psf_quality_score)
 
 
+def warn_target_pixel_not_checked(x_pixel, y_pixel):
+    """Record that nothing compared the entered target pixel with the target's RA/Dec.
+
+    check_target_pixel_wcs makes that comparison when the reference image has a WCS.
+    Without one the entered pixel is used as it is, so a placeholder or a mistyped
+    value measures another star, or empty sky, for the whole run.
+    """
+    log_info(
+        "\nWarning: EXOTIC has no plate solution or other usable WCS for the reference image, so it could "
+        f"not check the target pixel coordinates [{x_pixel}, {y_pixel}] against the target's RA/Dec. "
+        "They will be used exactly as entered. If they are a placeholder or a guess, the light curve may "
+        "not be of your target: find the target's pixel position on the first image and run EXOTIC again.",
+        warn=True,
+    )
+
+
 def get_psf_fit_row(image_data, x_pixel, y_pixel):
     try:
         return fit_centroid(image_data, [x_pixel, y_pixel], 0, warn_unreliable=False)
@@ -38677,6 +38693,7 @@ def _main_impl():
                         error=True,
                     )
                     return
+                warn_target_pixel_not_checked(exotic_UIprevTPX, exotic_UIprevTPY)
                 if photometer_fortuitous_variables:
                     log_info(
                         "Warning: fortuitous-variable photometry requires a usable celestial WCS; "

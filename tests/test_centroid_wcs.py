@@ -472,6 +472,22 @@ def test_check_target_pixel_wcs_keeps_input_coords_when_wcs_target_is_off_frame(
     assert y_pixel == 30.0
 
 
+def test_warn_target_pixel_not_checked_reaches_the_log_with_the_entered_pixel(monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        exotic_module, "log_info",
+        lambda message, warn=False, error=False: messages.append((message, warn, error)),
+    )
+
+    exotic_module.warn_target_pixel_not_checked(100, 200)
+
+    assert len(messages) == 1
+    message, warn, error = messages[0]
+    assert warn and not error
+    assert "[100, 200]" in message
+    assert "RA/Dec" in message
+
+
 def test_get_ra_dec_uses_image_shape_when_header_lacks_naxis():
     wcs = WCS(naxis=2)
     wcs.wcs.crpix = [60.0, 50.0]

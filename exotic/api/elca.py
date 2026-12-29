@@ -4572,7 +4572,8 @@ class lc_fitter(object):
         self.residuals = self.data - self.model
         self.res_stdev = np.std(self.residuals)/np.median(self.data)
         self.chi2 = np.sum(self.residuals ** 2 / self.dataerr ** 2)
-        self.bic = len(self.bounds) * np.log(len(self.time)) - 2 * np.log(self.chi2)
+        # BIC = k ln(N) - 2 ln(L_max); for Gaussian errors -2 ln(L_max) = chi2 + const.
+        self.bic = len(self.bounds) * np.log(len(self.time)) + self.chi2
 
         # compare fit chi2 to smoothed data chi2
         dt = np.diff(np.sort(self.time)).mean()

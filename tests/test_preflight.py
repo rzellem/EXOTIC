@@ -95,6 +95,21 @@ def test_grazing_geometry_is_flagged_not_failed():
     assert report.ok and statuses(report)['given geometry transits'] == LOOK
 
 
+def test_eccentric_orbit_uses_the_distance_at_transit():
+    # TOI-677 b: a/Rs cos(i) is above 1 + Rp/Rs, but the planet transits near periastron at b = 0.71.
+    toi677 = dict(WASP11, rprs=0.09404, aRs=17.49, inc=85.77, ecc=0.46, omega=72.9)
+    report = check_transit_geometry(toi677, PreflightReport())
+    assert report.ok and statuses(report)['given geometry transits'] == PASS
+    # The same orbit turned so that it transits near apastron misses the star.
+    report = check_transit_geometry(dict(toi677, omega=252.9), PreflightReport())
+    assert report.failures == ['given geometry transits']
+
+
+def test_eccentricity_without_a_periastron_angle_is_taken_as_circular():
+    report = check_transit_geometry(dict(WASP11, ecc=0.4, omega=None), PreflightReport())
+    assert 'b = a/Rs cos(i) =' in report.checks[0][2]
+
+
 def test_missing_geometry_is_skipped():
     report = check_transit_geometry(dict(WASP11, inc=None), PreflightReport())
     assert report.ok and statuses(report)['given geometry transits'] == SKIP

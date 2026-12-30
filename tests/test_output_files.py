@@ -2712,3 +2712,18 @@ def test_partial_ensemble_warning_and_members_are_saved_in_final_results(tmp_pat
     assert parameters['Comparison ensemble members used'] == '2 of 3: Comp 2, Comp 3'
     from exotic.output_files import build_aavso_photometry_metadata
     assert build_aavso_photometry_metadata(info)['ensemble_membership'] == membership
+
+
+def test_comparison_star_sensitivity_in_final_params(tmp_path):
+    (tmp_path / "working_artifacts").mkdir()
+    summary = "eligible stars=2, range=1.500 min"
+    OutputFiles(DummyFit(), {"pName": "HAT-P-32 b"},
+                {"save": str(tmp_path), "date": "2020-01-01"}, [0.1]).final_planetary_params(
+        phot_opt=True, vsp_params=[], comp_star=1, comp_coords=[10, 20],
+        min_aper=3, min_annul=6, photometry_info={"comparison_timing_summary": summary},
+        publish_to_root=True,
+    )
+    saved = next(tmp_path.glob("FinalParams*.json"))
+    assert saved.read_bytes() == (tmp_path / "working_artifacts" / saved.name).read_bytes()
+    params = json.loads(saved.read_text())["FINAL PLANETARY PARAMETERS"]
+    assert params["Comparison-star best-fit Tmid sensitivity (selection pass, before scatter gate)"] == summary

@@ -29245,6 +29245,50 @@ def log_comparison_candidate_evaluation_start(comp_summary, rank, ranked_count, 
     log_info("  Preparing comparison-candidate light curve for the full reduction.")
 
 
+def comparison_timing_summary(attempts, selected=None, planned=None):
+    """Describe tested single stars at selection resolution, before any winner refit."""
+    times = {}
+    modes = set()
+    for attempt in attempts:
+        index = attempt.get('comp_index')
+        fit = attempt.get('fit')
+        if (index is None or attempt.get('ensemble_member_keys') or fit is None
+                or not attempt.get('full_reduction_applied') or attempt.get('rejected_by_transit_qc')):
+            continue
+        try:
+            mid = float((getattr(fit, 'parameters', None) or {}).get('tmid'))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not np.isfinite(mid):
+            continue
+        if index in times:
+            return None  # Multiple solutions for one star are not distinct comparisons.
+        times[index] = mid
+        modes.add((attempt.get('inference_method'),
+                   bool((attempt.get('fast_ultranest_binning') or {}).get('applied'))))
+    if not times:
+        return None
+    coverage = f"tried {len(attempts)}/{planned}, " if planned else ""
+    if len(times) == 1 or len(modes) != 1:
+        reason = "only one usable star" if len(times) == 1 else "mixed fit modes"
+        hint = ""
+        if planned and len(attempts) < planned:
+            hint = "; set exit_at_first_qc_pass_solution=n to try all ranked candidates"
+        return f"{coverage}unavailable ({reason}, eligible stars={len(times)}){hint}"
+    minutes = (np.asarray(list(times.values())) - min(times.values())) * 1440.0
+    summary = (f"{coverage}eligible stars={len(times)}, range={np.ptp(minutes):.3f} min, "
+               f"population SD={np.std(minutes):.3f} min (descriptive only)")
+    winner = (selected or {}).get('comp_index')
+    if winner in times:
+        offsets = ", ".join(
+            f"#{index + 1} {(mid - times[winner]) * 1440.0:+.3f}"
+            for index, mid in times.items() if index != winner
+        )
+        summary += f"; offsets from selected #{winner + 1} (min): {offsets}"
+    return summary
+
+
+
 def log_comparison_candidate_evaluation_result(attempt):
     if not attempt:
         return
@@ -36571,6 +36615,11 @@ def fit_ranked_comparison_calibration_candidates(times, jd_times, airmass, ld, p
         )
         fallback_to_qc_rejected = selected_result is not None
 
+    # Freeze all times before the selected star can be refitted at full resolution.
+    timing_summary = comparison_timing_summary(attempts, selected_result, len(ranked_preflight_plans))
+    if timing_summary:
+        log_info(f"Comparison-star best-fit Tmid sensitivity (selection pass, before scatter gate): {timing_summary}")
+
     if selected_result is not None:
         selected_result['selected'] = True
         selected_result['selected_despite_transit_qc'] = fallback_to_qc_rejected
@@ -36810,6 +36859,7 @@ def fit_ranked_comparison_calibration_candidates(times, jd_times, airmass, ld, p
         'attempts': attempts,
         'selected_result': selected_result,
         'selection_metric': selection_metric,
+        'comparison_timing_summary': timing_summary,
         'stopped_after_first_qc_pass': stopped_after_first_qc_pass,
         'stopped_after_promising_partial': stopped_after_promising_partial,
         'stopped_after_acceptable_shortlist': stopped_after_acceptable_shortlist,
@@ -40888,6 +40938,9 @@ def _main_impl():
                                            selection_basis=selection_basis,
                                            stellar_variability_only=stellar_variability_only,
                                            selection_metric=comparison_fit_search.get('selection_metric', 'ktmf'),
+                                           comparison_timing_summary=comparison_fit_search.get(
+                                               'comparison_timing_summary'
+                                           ),
                                            selected_comparison_selection_reason=selected_attempt.get('selection_reason'),
                                            selected_comparison_attempt=compact_comparison_attempt_for_output(selected_attempt),
                                            comparison_fit_attempt_summaries=[

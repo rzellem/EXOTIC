@@ -3357,6 +3357,10 @@ class OutputFiles:
                 else:
                     phot_ext["Optimal Aperture"] = f"{abs(min_aper)}"
                     phot_ext["Optimal Annulus"] = f"{min_annul}"
+            if isinstance(photometry_info, dict) and photometry_info.get('comparison_timing_summary'):
+                phot_ext["Comparison-star best-fit Tmid sensitivity (selection pass, before scatter gate)"] = (
+                    photometry_info['comparison_timing_summary']
+                )
             params_num.update(phot_ext)
 
         params_num["Transit Duration (day)"] = format_value_with_uncertainty(

@@ -39,7 +39,7 @@ def candidate_search(monkeypatch):
             fit = SimpleNamespace(
                 residuals=residuals,
                 data=np.ones(len(fit_times)),
-                parameters={'tmid': 0.5, 'rprs': 0.1, 'inc': 89.0, 'a0': 1.0, 'a2': 0.0},
+                parameters={'tmid': 0.5 + marker / 1440, 'rprs': 0.1, 'inc': 89.0, 'a0': 1.0, 'a2': 0.0},
                 errors={'tmid': 0.001, 'rprs': 0.001, 'inc': 0.1, 'a0': 0.01, 'a2': 0.01},
                 transit_qc={'status': status, 'summary': 'recorded outcome',
                             'delta_bic': delta_bic, 'ktmf_metric': scores[marker]},
@@ -147,3 +147,38 @@ def test_exhaustive_and_quick_look_search_still_evaluate_all_candidates(candidat
 
     assert calls == list(range(7))
     assert not result['stopped_after_acceptable_shortlist']
+
+
+def test_timing_summary_selection_pass(candidate_search, monkeypatch):
+    def extend(fit):
+        fit.parameters["tmid"] += 10 / 1440
+        return fit
+
+    monkeypatch.setattr(runtime, "extend_selected_comparison_live_points_if_needed", extend)
+    run, calls, messages = candidate_search
+    result = run(['marginal', 'marginal', 'fail'])
+    assert calls == [0, 1, 2]
+    assert 'stars=2, range=1.000 min, population SD=0.500 min' in result['comparison_timing_summary']
+    assert any('best-fit Tmid sensitivity' in msg for msg in messages)
+    assert 'tried 3/3' in result['comparison_timing_summary']
+    result = run(['pass', 'fail', 'fail'], exit_at_first_qc_pass_solution=True)
+    assert 'unavailable' in result['comparison_timing_summary']
+    assert 'tried 1/3' in result['comparison_timing_summary']
+    assert 'exit_at_first_qc_pass_solution=n' in result['comparison_timing_summary']
+
+
+def test_timing_offsets_use_selected_star_and_exclude_unusable_candidates():
+    def attempt(index, minutes, **kwargs):
+        return dict(comp_index=index, fit=SimpleNamespace(parameters={'tmid': 2460000 + minutes / 1440}),
+                    full_reduction_applied=True, **kwargs)
+
+    winner = attempt(3, 5)
+    attempts = [attempt(2, 1), winner, attempt(0, 7), attempt(4, np.nan),
+                attempt(5, 50, rejected_by_transit_qc=True), attempt(None, 55, ensemble_member_keys=['a', 'b'])]
+    text = runtime.comparison_timing_summary(attempts, winner, 8)
+    assert 'tried 6/8, eligible stars=3, range=6.000 min' in text
+    assert 'offsets from selected #4 (min): #3 -4.000, #1 +2.000' in text
+    assert runtime.comparison_timing_summary(attempts[3:]) is None
+    assert runtime.comparison_timing_summary([winner, winner]) is None
+    mixed = [winner, attempt(0, 7, fast_ultranest_binning={'applied': True})]
+    assert 'mixed fit modes' in runtime.comparison_timing_summary(mixed)

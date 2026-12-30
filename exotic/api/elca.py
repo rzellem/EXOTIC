@@ -5125,6 +5125,14 @@ class lc_fitter(object):
                     intercept = float(getattr(self, 'oot_baseline_intercept', np.nan))
                     reference = float(getattr(self, 'oot_baseline_reference_time_bjd_tdb', np.nan))
                     correction = intercept + slope * (times - reference)
+                    a2 = float(getattr(self, 'oot_baseline_a2', None) or 0.0)
+                    if np.isfinite(a2) and a2:
+                        airmass = np.asarray(payload.get(f'{prefix}airmass', []), dtype=float).reshape(-1)
+                        if airmass.shape != times.shape or not np.all(np.isfinite(airmass)):
+                            order = np.argsort(self.time)
+                            airmass = np.interp(times, np.asarray(self.time)[order], np.asarray(self.airmass)[order])
+                        correction = correction * airmass_trend(
+                            a2, airmass, reference=getattr(self, 'oot_baseline_airmass_reference', 0.0))
                     if np.all(np.isfinite(correction)) and np.all(correction > 0):
                         systematics = correction
                 except (TypeError, ValueError):

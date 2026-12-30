@@ -672,6 +672,8 @@ def annotate_out_of_transit_baseline_detrending(
     reference_time_bjd_tdb=None,
     pre_points=0,
     post_points=0,
+    a2=0.0,
+    airmass_reference=0.0,
 ):
     if fit is None:
         return
@@ -681,6 +683,8 @@ def annotate_out_of_transit_baseline_detrending(
     fit.oot_baseline_slope = slope
     fit.oot_baseline_intercept = intercept
     fit.oot_baseline_reference_time_bjd_tdb = reference_time_bjd_tdb
+    fit.oot_baseline_a2 = a2
+    fit.oot_baseline_airmass_reference = airmass_reference
     fit.oot_baseline_pre_points = int(pre_points) if pre_points is not None else 0
     fit.oot_baseline_post_points = int(post_points) if post_points is not None else 0
 
@@ -5286,6 +5290,7 @@ def fit_quick_look_lightcurve_least_squares(
             flux_errors,
             fit,
             prior=prior,
+            airmass=airmass,
         )
         if detrend_result.get('applied'):
             refit_prior = dict(quick_look_prior)
@@ -5344,6 +5349,8 @@ def fit_quick_look_lightcurve_least_squares(
         slope=detrend_result.get('slope'),
         intercept=detrend_result.get('intercept'),
         reference_time_bjd_tdb=detrend_result.get('reference_time_bjd_tdb'),
+        a2=detrend_result.get('a2', 0.0),
+        airmass_reference=detrend_result.get('airmass_reference', 0.0),
         pre_points=detrend_result.get('pre_points', 0),
         post_points=detrend_result.get('post_points', 0),
     )
@@ -6226,6 +6233,7 @@ def refit_selected_fast_comparison_on_full_lightcurve(
             previous_fit,
             prior=prior,
             min_side_points=oot_baseline_min_points_per_side,
+            airmass=airmass,
         )
         if detrend_result.get('applied'):
             fit_flux = np.asarray(detrend_result['flux'], dtype=float)
@@ -6669,6 +6677,8 @@ def refit_selected_fast_comparison_on_full_lightcurve(
         slope=detrend_result.get('slope'),
         intercept=detrend_result.get('intercept'),
         reference_time_bjd_tdb=detrend_result.get('reference_time_bjd_tdb'),
+        a2=detrend_result.get('a2', 0.0),
+        airmass_reference=detrend_result.get('airmass_reference', 0.0),
         pre_points=detrend_result.get('pre_points', 0),
         post_points=detrend_result.get('post_points', 0),
     )
@@ -14121,10 +14131,23 @@ def detrend_flux_on_out_of_transit_baseline(
     prior=None,
     depth_fraction=OUT_OF_TRANSIT_BASELINE_DEPTH_FRACTION,
     min_side_points=OUT_OF_TRANSIT_BASELINE_MIN_SIDE_POINTS_DEFAULT,
+    airmass=None,
 ):
+    """Divide out a baseline that is linear in time, on top of the fitted airmass term.
+
+    Airmass is curved in time, so a straight line cannot replace exp(a2 * airmass). When airmass
+    is given, the a2 of ``fit`` is kept in the baseline and the line describes what remains.
+    """
     times = np.asarray(times, dtype=float)
     flux_values = np.asarray(flux_values, dtype=float)
     flux_errors = np.asarray(flux_errors, dtype=float)
+    a2, airmass_reference, airmass_trend = 0.0, 0.0, np.ones(times.shape, dtype=float)
+    if airmass is not None and np.shape(airmass) == times.shape:
+        fitted_a2 = coerce_finite_transit_qc_scalar((getattr(fit, 'parameters', None) or {}).get('a2'))
+        candidate = np.asarray(airmass, dtype=float)
+        if np.isfinite(fitted_a2) and np.all(np.isfinite(candidate)):
+            a2, airmass_reference = float(fitted_a2), transit_qc_airmass_reference(candidate)
+            airmass_trend = transit_qc_airmass_trend(a2, candidate, reference=airmass_reference)
     if flux_errors.shape != flux_values.shape:
         flux_errors = np.ones_like(flux_values, dtype=float)
 
@@ -14195,7 +14218,8 @@ def detrend_flux_on_out_of_transit_baseline(
         }
 
     design = np.column_stack((np.ones_like(x), x))
-    oot_errors = flux_errors[oot_mask]
+    oot_flux = flux_values[oot_mask] / airmass_trend[oot_mask]
+    oot_errors = flux_errors[oot_mask] / airmass_trend[oot_mask]
     weights = np.ones_like(x, dtype=float)
     valid_weights = np.isfinite(oot_errors) & (oot_errors > 0)
     if np.any(valid_weights):
@@ -14206,7 +14230,7 @@ def detrend_flux_on_out_of_transit_baseline(
 
     sqrt_weights = np.sqrt(weights)
     try:
-        coeffs, _, _, _ = np.linalg.lstsq(design * sqrt_weights[:, None], flux_values[oot_mask] * sqrt_weights, rcond=None)
+        coeffs, _, _, _ = np.linalg.lstsq(design * sqrt_weights[:, None], oot_flux * sqrt_weights, rcond=None)
     except np.linalg.LinAlgError:
         return {
             'applied': False,
@@ -14216,7 +14240,7 @@ def detrend_flux_on_out_of_transit_baseline(
         }
 
     intercept, slope = coeffs
-    baseline = intercept + slope * (times - mid_transit)
+    baseline = (intercept + slope * (times - mid_transit)) * airmass_trend
     if not np.all(np.isfinite(baseline)) or np.any(baseline <= 0):
         return {
             'applied': False,
@@ -14243,6 +14267,8 @@ def detrend_flux_on_out_of_transit_baseline(
         'slope': float(slope),
         'intercept': float(intercept),
         'reference_time_bjd_tdb': float(mid_transit),
+        'a2': a2,
+        'airmass_reference': airmass_reference,
         'pre_points': pre_points,
         'post_points': post_points,
         'ingress_time': ingress_time,
@@ -14863,6 +14889,7 @@ def fit_final_lightcurve_with_oot_baseline_detrending(
         fit,
         prior=working_prior,
         min_side_points=oot_baseline_min_points_per_side,
+        airmass=working_airmass,
     )
     if not detrend_result.get('applied'):
         note = f"Skipped; {detrend_result.get('note', 'unable to fit an out-of-transit baseline.')}"
@@ -14970,6 +14997,8 @@ def fit_final_lightcurve_with_oot_baseline_detrending(
         slope=detrend_result['slope'],
         intercept=detrend_result['intercept'],
         reference_time_bjd_tdb=detrend_result['reference_time_bjd_tdb'],
+        a2=detrend_result.get('a2', 0.0),
+        airmass_reference=detrend_result.get('airmass_reference', 0.0),
         pre_points=detrend_result['pre_points'],
         post_points=detrend_result['post_points'],
     )

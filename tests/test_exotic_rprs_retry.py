@@ -1776,7 +1776,8 @@ def test_selected_fast_candidate_final_refit_resets_fixed_baseline_after_linear_
 
     times = np.array([-2.0, -1.0, -0.25, 0.0, 0.25, 1.0, 2.0])
     transit_profile = np.array([1.0, 1.0, 1.0, 0.99, 1.0, 1.0, 1.0])
-    baseline = 1.03 + 0.02 * times
+    airmass = np.linspace(1.0, 1.3, times.size)
+    baseline = (1.03 + 0.02 * times) * np.exp(0.12 * (airmass - airmass.mean()))
     previous_fit = types.SimpleNamespace(
         fast_ultranest_binning_applied=True,
         transit=transit_profile,
@@ -1811,7 +1812,7 @@ def test_selected_fast_candidate_final_refit_resets_fixed_baseline_after_linear_
         "good_times": times,
         "good_flux": baseline * transit_profile,
         "good_unc": np.full(times.shape, 0.01),
-        "good_airmass": np.linspace(1.0, 1.3, times.size),
+        "good_airmass": airmass,
         "good_jd_times": 2460000.0 + times,
         "fast_fit_bounds": previous_fit.bounds,
     }

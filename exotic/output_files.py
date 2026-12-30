@@ -299,6 +299,13 @@ def out_of_transit_baseline_model(fit):
         return None
 
     baseline = intercept + slope * (times - reference_time)
+    a2 = finite_float(getattr(fit, 'oot_baseline_a2', None), 0.0)
+    if a2:
+        airmass = np.asarray(getattr(fit, 'airmass', []), dtype=float).reshape(-1)
+        if airmass.shape != times.shape:
+            return None
+        baseline *= np.exp(a2 * (airmass - finite_float(
+            getattr(fit, 'oot_baseline_airmass_reference', None), 0.0)))
     if baseline.shape != times.shape or not np.all(np.isfinite(baseline)) or np.any(baseline <= 0):
         return None
     return baseline
@@ -315,7 +322,12 @@ def out_of_transit_baseline_detrending_metadata(fit):
         return metadata
 
     metadata.update({
-        'model': 'baseline(t) = intercept + slope_per_day * (BJD_TDB - reference_time_bjd_tdb)',
+        'model': (
+            'baseline(t) = (intercept + slope_per_day * (BJD_TDB - reference_time_bjd_tdb))'
+            ' * exp(a2 * (airmass - airmass_reference))'
+            if finite_float(getattr(fit, 'oot_baseline_a2', None), 0.0) else
+            'baseline(t) = intercept + slope_per_day * (BJD_TDB - reference_time_bjd_tdb)'
+        ),
         'forward_correction': 'detrended_flux = raw_flux / baseline(t)',
         'inverse_correction': 'raw_flux = detrended_flux * baseline(t)',
         'reference_time_bjd_tdb': finite_float(
@@ -327,6 +339,10 @@ def out_of_transit_baseline_detrending_metadata(fit):
         'post_egress_point_count': int(getattr(fit, 'oot_baseline_post_points', 0) or 0),
         'serialized_model_available': out_of_transit_baseline_model(fit) is not None,
     })
+    a2 = finite_float(getattr(fit, 'oot_baseline_a2', None), 0.0)
+    if a2:
+        metadata.update(
+            a2=a2, airmass_reference=finite_float(getattr(fit, 'oot_baseline_airmass_reference', None), 0.0))
     return metadata
 
 
@@ -3137,6 +3153,8 @@ class OutputFiles:
                 ("Out-of-transit baseline reference time (BJD_TDB)", 'reference_time_bjd_tdb'),
                 ("Out-of-transit baseline intercept", 'intercept'),
                 ("Out-of-transit baseline slope (per day)", 'slope_per_day'),
+                ("Out-of-transit baseline airmass coefficient (a2)", 'a2'),
+                ("Out-of-transit baseline airmass reference", 'airmass_reference'),
             ):
                 value = finite_float(oot_baseline_metadata.get(metadata_key))
                 if np.isfinite(value):

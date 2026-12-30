@@ -270,3 +270,15 @@ def test_restricted_baseline_payload_keeps_prefit_rejects_when_window_has_no_blu
     assert payload["point_count"] == 0
     assert payload["rejected_point_count"] == 1
     assert payload["rejected_times"].tolist() == [0.0]
+
+
+def test_baseline_restriction_keeps_a_transit_that_drifted_within_the_ephemeris_error():
+    exotic_main = _exotic_main_module()
+    planet = {'pPer': 5.0, 'midT': 2455000.5, 'midTUnc': .002, 'pPerUnc': 6e-5,
+              'rprs': .1, 'aRs': 11., 'inc': 89., 'ecc': 0., 'omega': 0.}
+    late = 2455000.5 + 1100 * 5. + 2 * np.hypot(.002, 1100 * 6e-5)
+    times = np.arange(late - .14, late + .14, 1 / 1440)
+
+    keep, _ = exotic_main.build_baseline_restriction_mask(times, planet)
+
+    assert keep.all()

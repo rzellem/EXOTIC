@@ -12308,6 +12308,14 @@ def build_baseline_restriction_mask(
     epochs = np.zeros(times.shape, dtype=float)
     epochs[finite] = np.rint((times[finite] - reference_tmid) / period)
     nearest_tmid = reference_tmid + epochs * period
+    # The window is centred on a prediction. Without room for its 3-sigma error, a drifted
+    # ephemeris removes the baseline and part of the transit instead of far-away points.
+    ephemeris_sigma = np.hypot(
+        finite_header_float(planet_dict.get('midTUnc')) or 0.0,
+        np.max(np.abs(epochs)) * (finite_header_float(planet_dict.get('pPerUnc')) or 0.0),
+    )
+    buffer_days += 3.0 * float(ephemeris_sigma)
+    summary['ephemeris_sigma_days'] = float(ephemeris_sigma)
     fit_window_start = nearest_tmid - 0.5 * duration - buffer_days
     fit_window_end = nearest_tmid + 0.5 * duration + buffer_days
     keep[finite] = (
@@ -12352,7 +12360,8 @@ def build_baseline_restriction_mask(
         'fit_window_end': float(representative_end),
         'note': (
             f"Excluded {excluded_count} usable photometry point(s) from the transit fit outside "
-            f"the {buffer_hours:g}-hour pre-ingress/post-egress baseline window; photometry is "
+            f"the {buffer_hours:g}-hour (+3 sigma of the predicted Tmid) pre-ingress/post-egress baseline "
+            "window; photometry is "
             "retained for plotting in blue."
         ),
     })

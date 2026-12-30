@@ -2009,6 +2009,10 @@ def parse_aavso_exposure_from_metadata(metadata):
 
 
 def parse_aavso_airmass_detrend_from_metadata(metadata):
+    # EXOTIC writes DIFF before the airmass correction and lists the correction separately in
+    # DETREND_2 (output_files.aavso_undetrended_flux_series), so its own reports still need the fit.
+    if str(metadata.get('SOFTWARE') or '').strip().upper().startswith('EXOTIC'):
+        return False
     value = first_aavso_metadata_text(metadata, AAVSO_DETREND_PARAMETER_HEADER_KEYS, allow_blank=True)
     if is_blank_value(value):
         return False

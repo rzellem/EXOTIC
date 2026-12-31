@@ -270,3 +270,111 @@ def test_restricted_baseline_payload_keeps_prefit_rejects_when_window_has_no_blu
     assert payload["point_count"] == 0
     assert payload["rejected_point_count"] == 1
     assert payload["rejected_times"].tolist() == [0.0]
+
+
+def test_baseline_restriction_keeps_a_transit_that_drifted_within_the_ephemeris_error():
+    exotic_main = _exotic_main_module()
+    planet = {'pPer': 5.0, 'midT': 2455000.5, 'midTUnc': .002, 'pPerUnc': 6e-5,
+              'rprs': .1, 'aRs': 11., 'inc': 89., 'ecc': 0., 'omega': 0.}
+    late = 2455000.5 + 1100 * 5. + 2 * np.hypot(.002, 1100 * 6e-5)
+    times = np.arange(late - .14, late + .14, 1 / 1440)
+
+    keep, _ = exotic_main.build_baseline_restriction_mask(times, planet)
+
+    assert keep.all()
+
+
+def _write_final_params_duration(tmp_path, fit, durs):
+    import json
+    from exotic.output_files import OutputFiles
+
+    working_dir = tmp_path / "working_artifacts"
+    working_dir.mkdir(exist_ok=True)
+    OutputFiles(
+        fit,
+        {"pName": "WASP-50 b"},
+        {"save": str(tmp_path), "date": "2026-12-14"},
+        durs,
+    ).final_planetary_params(phot_opt=False, vsp_params=[])
+    path = next(working_dir.glob("FinalParams_*.json"))
+    return json.loads(path.read_text(encoding="utf-8"))["FINAL PLANETARY PARAMETERS"]["Transit Duration (day)"]
+
+
+@pytest.mark.parametrize(
+    "window_start, window_end, expect_note",
+    [
+        (-0.10, 0.10, False),   # full transit with pre- and post-transit baseline
+        (-0.10, 0.02, True),    # ingress + past mid-transit, no egress
+        (-0.10, 0.00, True),    # ends at mid-transit (one-sided)
+        (0.00, 0.10, True),     # egress-only (one-sided)
+    ],
+)
+def test_transit_duration_note_for_one_sided_and_full_coverage(
+    tmp_path, window_start, window_end, expect_note
+):
+    exotic_main = _exotic_main_module()
+    from tests.test_output_files import DummyFit
+
+    prior = {
+        "tmid": 2461000.0,
+        "per": 1.955,
+        "rprs": 0.137,
+        "ars": 7.53,
+        "inc": 84.74,
+        "ecc": 0.0,
+        "omega": 90.0,
+    }
+    times = prior["tmid"] + np.linspace(window_start, window_end, 40)
+    assessment = exotic_main.build_expected_transit_coverage_assessment(times, prior)
+    fit = DummyFit()
+    exotic_main.annotate_pre_ultranest_transit_coverage(fit, assessment)
+
+    duration_text = _write_final_params_duration(tmp_path, fit, [0.063, 0.083])
+    printed_text = exotic_main.format_transit_duration_text(fit, [0.063, 0.083])
+    assert printed_text == duration_text
+    if expect_note:
+        assert duration_text.startswith("0.073 +/- 0.010 ")
+        assert "set by the published orbit" in duration_text
+        assert "one side of the transit" in duration_text
+    else:
+        assert duration_text == "0.073 +/- 0.010"
+
+
+def test_transit_duration_note_when_geometry_fixed_to_priors(tmp_path):
+    exotic_main = _exotic_main_module()
+    from tests.test_output_files import DummyFit
+
+    fit = DummyFit()
+    fit.partial_transit_geometry_prior_assumption_applied = True
+    duration_text = _write_final_params_duration(tmp_path, fit, [0.063, 0.083])
+    assert exotic_main.format_transit_duration_text(fit, [0.063, 0.083]) == duration_text
+    assert duration_text.startswith("0.073 +/- 0.010 ")
+    assert "set by the published orbit" in duration_text
+
+
+
+def test_transit_duration_no_note_when_both_contacts_observed_without_pre_baseline(tmp_path):
+    exotic_main = _exotic_main_module()
+    from tests.test_output_files import DummyFit
+
+    prior = {
+        "tmid": 2461000.0,
+        "per": 1.955,
+        "rprs": 0.137,
+        "ars": 7.53,
+        "inc": 84.74,
+        "ecc": 0.0,
+        "omega": 90.0,
+    }
+    full = exotic_main.build_expected_transit_coverage_assessment(
+        prior["tmid"] + np.linspace(-0.10, 0.10, 40), prior
+    )
+    # Night starts right at first contact: both contacts observed, no pre-ingress points.
+    times = np.linspace(full["expected_ingress_time"], prior["tmid"] + 0.10, 40)
+    assessment = exotic_main.build_expected_transit_coverage_assessment(times, prior)
+    assert assessment["covers_ingress"] and assessment["covers_egress"]
+    assert assessment["pre_ingress_points"] == 0
+    fit = DummyFit()
+    exotic_main.annotate_pre_ultranest_transit_coverage(fit, assessment)
+
+    assert exotic_main.format_transit_duration_text(fit, [0.063, 0.083]) == "0.073 +/- 0.010"

@@ -3292,8 +3292,8 @@ def test_duration_sampling_excludes_invalid_gaussian_geometry_without_zero_bias(
 def test_duration_sampling_preserves_zero_depth_and_nontransiting_trials(monkeypatch):
     import exotic.exotic as exotic_module
 
-    fit = _duration_sampling_fit(errors={'rprs': 0.2})
-    draws = iter([0.0, 1.2])
+    fit = _duration_sampling_fit(errors={'rprs': 0.2, 'inc': 5.0})
+    draws = iter([0.0, 90.0, 0.1, 80.0])  # no planet, then a planet that misses the star (b = 2.1)
     seen = []
 
     def model(times, parameters):
@@ -3306,8 +3306,18 @@ def test_duration_sampling_preserves_zero_depth_and_nontransiting_trials(monkeyp
     _, durations = exotic_module.estimate_transit_duration_samples_from_fit(fit, sample_count=2)
 
     np.testing.assert_array_equal(durations, [0.0, 0.0])
-    assert seen == [0.1, 0.0, 1.2]
+    assert seen == [0.1, 0.0, 0.1]
     assert fit.duration_sampling_invalid_count == 0
+
+
+@pytest.mark.parametrize('window', [(-0.2, 0.2), (-0.2, 0.0), (-0.2, -0.02)])
+def test_reported_duration_does_not_depend_on_the_observed_window(window):
+    import exotic.exotic as exotic_module
+
+    fit = _duration_sampling_fit(time=np.linspace(*window, 200))
+    _, durations = exotic_module.estimate_transit_duration_samples_from_fit(fit, sample_count=3)
+
+    np.testing.assert_allclose(durations, 3.0 / np.pi * np.arcsin(1.1 / 12.0))
 
 
 @pytest.mark.parametrize('source', ['weighted', 'equal_weight'])

@@ -239,6 +239,7 @@ try:  # output files
         fit_impact_parameter_value_error,
         fit_parameter_model_data_uncertainty,
         format_parameter_with_error,
+        format_transit_duration_text,
         formatted_transit_depth_parameters,
         save_comp_star_calibration_summary,
         write_differential_magnitude_csv,
@@ -255,6 +256,7 @@ except ImportError:  # package import
         fit_impact_parameter_value_error,
         fit_parameter_model_data_uncertainty,
         format_parameter_with_error,
+        format_transit_duration_text,
         formatted_transit_depth_parameters,
         save_comp_star_calibration_summary,
         write_differential_magnitude_csv,
@@ -3767,10 +3769,6 @@ def estimate_transit_duration_samples_from_fit(fit, sample_count=1000, grid_size
         baseline_model = fit_transit_model(transit_times, baseline_parameters)
     else:
         baseline_model = transit(transit_times, baseline_parameters)
-    dt = float(np.nanmean(np.diff(transit_times)))
-    if not np.isfinite(dt) or dt <= 0:
-        return baseline_model, np.array([], dtype=float)
-
     sample_count = max(1, int(sample_count))
     sampled_keys = list(getattr(fit, 'sampled_keys', []))
     results = getattr(fit, 'results', None)
@@ -3854,8 +3852,11 @@ def estimate_transit_duration_samples_from_fit(fit, sample_count=1000, grid_size
         if sampled_model.shape != transit_times.shape or not np.all(np.isfinite(sampled_model)):
             invalid_sample_count += 1
             continue
-        in_transit_mask = sampled_model < 1
-        duration_samples.append(float(np.count_nonzero(in_transit_mask)) * dt)
+        # First to fourth contact of this trial's geometry. Counting model points below 1 would only
+        # measure the part of the transit inside the observed window, widened by the exposure time.
+        duration = (estimate_transit_duration_from_prior_geometry(sampled_parameters)
+                    if sampled_parameters['rprs'] > 0 else 0.0)
+        duration_samples.append(duration if np.isfinite(duration) else 0.0)
 
     fit.duration_sampling_source = sampling_source
     fit.duration_sampling_invalid_count = invalid_sample_count
@@ -12309,6 +12310,14 @@ def build_baseline_restriction_mask(
     epochs = np.zeros(times.shape, dtype=float)
     epochs[finite] = np.rint((times[finite] - reference_tmid) / period)
     nearest_tmid = reference_tmid + epochs * period
+    # The window is centred on a prediction. Without room for its 3-sigma error, a drifted
+    # ephemeris removes the baseline and part of the transit instead of far-away points.
+    ephemeris_sigma = np.hypot(
+        finite_header_float(planet_dict.get('midTUnc')) or 0.0,
+        np.max(np.abs(epochs)) * (finite_header_float(planet_dict.get('pPerUnc')) or 0.0),
+    )
+    buffer_days += 3.0 * float(ephemeris_sigma)
+    summary['ephemeris_sigma_days'] = float(ephemeris_sigma)
     fit_window_start = nearest_tmid - 0.5 * duration - buffer_days
     fit_window_end = nearest_tmid + 0.5 * duration + buffer_days
     keep[finite] = (
@@ -12353,7 +12362,8 @@ def build_baseline_restriction_mask(
         'fit_window_end': float(representative_end),
         'note': (
             f"Excluded {excluded_count} usable photometry point(s) from the transit fit outside "
-            f"the {buffer_hours:g}-hour pre-ingress/post-egress baseline window; photometry is "
+            f"the {buffer_hours:g}-hour (+3 sigma of the predicted Tmid) pre-ingress/post-egress baseline "
+            "window; photometry is "
             "retained for plotting in blue."
         ),
     })
@@ -42160,23 +42170,8 @@ def _main_impl():
                 )
 
         # estimate transit duration
-        pars = dict(**myfit.parameters)
         times = np.linspace(np.min(myfit.time), np.max(myfit.time), 1000)
-        fit_transit_model = getattr(myfit, '_transit_model', None)
-        if callable(fit_transit_model):
-            data_highres = fit_transit_model(times, pars)
-        else:
-            data_highres = transit(times, pars)
-        dt = np.diff(times).mean()
-        durs = []
-        for r in range(1000):
-            # randomize parameters
-            for k in myfit.errors:
-                pars[k] = np.random.normal(myfit.parameters[k], myfit.errors[k])
-
-            data = transit(times, pars)
-            tmask = data < 1
-            durs.append(tmask.sum() * dt)
+        data_highres, durs = estimate_transit_duration_samples_from_fit(myfit)
 
         if vsp_params:
             try:
@@ -42431,7 +42426,7 @@ def _main_impl():
                     log_info(f"                     Optimal Annulus: {np.round(display_annulus, 2)}")
         log_info(
             "              Transit Duration [day]: "
-            f"{format_value_with_uncertainty(np.mean(durs), np.std(durs))}"
+            f"{format_transit_duration_text(myfit, durs)}"
         )
         log_info("*********************************************************")
 

@@ -2471,6 +2471,47 @@ def format_percent_parameter_with_error(value, error):
     return f"{text} [%]" if text is not None else None
 
 
+def transit_duration_prior_note(fit):
+    """Return a short note when reported transit duration is set by the published orbit."""
+    if fit is None:
+        return None
+    assessment = getattr(fit, 'pre_ultranest_transit_coverage', None)
+    prior_applied = bool(
+        getattr(fit, 'partial_transit_geometry_prior_assumption_applied', False)
+    )
+    if isinstance(assessment, dict) and assessment.get('valid', False):
+        covers_ingress = bool(assessment.get('covers_ingress', False))
+        covers_egress = bool(assessment.get('covers_egress', False))
+        has_counts = (
+            'pre_ingress_points' in assessment and 'post_egress_points' in assessment
+        )
+        pre_points = int(assessment.get('pre_ingress_points', 0) or 0)
+        post_points = int(assessment.get('post_egress_points', 0) or 0)
+        if covers_ingress and covers_egress:
+            # Both contacts observed: the duration is measured on this night.
+            return "(set by the published orbit; partial transit)" if prior_applied else None
+        one_sided_edges = covers_ingress != covers_egress
+        one_sided_oot = has_counts and ((pre_points == 0) != (post_points == 0))
+        missing_both = (
+            (not covers_ingress and not covers_egress)
+            or (has_counts and pre_points == 0 and post_points == 0)
+        )
+        if one_sided_edges or one_sided_oot:
+            return "(set by the published orbit; light curve covers one side of the transit)"
+        if missing_both or prior_applied:
+            return "(set by the published orbit; partial transit)"
+        return None
+    if prior_applied:
+        return "(set by the published orbit; partial transit)"
+    return None
+
+
+def format_transit_duration_text(fit, duration_samples):
+    text = format_value_with_uncertainty(mean(duration_samples), std(duration_samples))
+    note = transit_duration_prior_note(fit)
+    return f"{text} {note}" if note else text
+
+
 def formatted_transit_depth_parameters(fit, planet_dict=None, limb_darkening=None, empirical_uncertainty=None):
     prior_parameters = planet_dict_transit_parameters(
         planet_dict,
@@ -3359,8 +3400,8 @@ class OutputFiles:
                     phot_ext["Optimal Annulus"] = f"{min_annul}"
             params_num.update(phot_ext)
 
-        params_num["Transit Duration (day)"] = format_value_with_uncertainty(
-            mean(self.durs), std(self.durs)
+        params_num["Transit Duration (day)"] = format_transit_duration_text(
+            self.fit, self.durs
         )
         posterior_labels = {
             'tmid': ('Mid-Transit Time (Tmid)', 'BJD_TDB'),

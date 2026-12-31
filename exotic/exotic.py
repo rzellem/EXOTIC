@@ -239,6 +239,7 @@ try:  # output files
         fit_impact_parameter_value_error,
         fit_parameter_model_data_uncertainty,
         format_parameter_with_error,
+        format_transit_duration_text,
         formatted_transit_depth_parameters,
         save_comp_star_calibration_summary,
         write_differential_magnitude_csv,
@@ -255,6 +256,7 @@ except ImportError:  # package import
         fit_impact_parameter_value_error,
         fit_parameter_model_data_uncertainty,
         format_parameter_with_error,
+        format_transit_duration_text,
         formatted_transit_depth_parameters,
         save_comp_star_calibration_summary,
         write_differential_magnitude_csv,
@@ -42424,7 +42426,7 @@ def _main_impl():
                     log_info(f"                     Optimal Annulus: {np.round(display_annulus, 2)}")
         log_info(
             "              Transit Duration [day]: "
-            f"{format_value_with_uncertainty(np.mean(durs), np.std(durs))}"
+            f"{format_transit_duration_text(myfit, durs)}"
         )
         log_info("*********************************************************")
 

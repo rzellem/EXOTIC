@@ -405,6 +405,7 @@ COMPARISON_IMAGE_OUTLIER_MIN_SCATTER = 1e-4
 COMPARISON_CANDIDATE_FRAME_OUTLIER_MIN_VALID_PAIRS = 2
 OUT_OF_TRANSIT_BASELINE_DEPTH_FRACTION = 0.05
 OUT_OF_TRANSIT_BASELINE_MIN_SIDE_POINTS_DEFAULT = 12
+OUT_OF_TRANSIT_BASELINE_AIRMASS_MIN_SIGMA = 3.0
 FINAL_FIT_BASELINE_DURATION_MULTIPLIER_DEFAULT = 1.0
 RESTRICT_BASELINE_TO_AN_HOUR_DEFAULT = True
 BASELINE_RESTRICTION_BUFFER_HOURS = 1.0
@@ -5291,6 +5292,7 @@ def fit_quick_look_lightcurve_least_squares(
             fit,
             prior=prior,
             airmass=airmass,
+            expected_coverage=coverage_assessment,
         )
         if detrend_result.get('applied'):
             refit_prior = dict(quick_look_prior)
@@ -6226,6 +6228,23 @@ def refit_selected_fast_comparison_on_full_lightcurve(
     fit_unc = flux_errors
     detrend_result = {'applied': False, 'note': 'Disabled; using the full-resolution light curve directly.'}
     if detrend_on_outoftransit_baseline:
+        oot_duration_prior = (
+            duration_prior if isinstance(duration_prior, dict) else build_single_transit_duration_prior(p_dict)
+        )
+        oot_expected_coverage = build_expected_transit_coverage_assessment(
+            times,
+            prior,
+            flux_values=flux_values,
+            flux_errors=flux_errors,
+            tmid_search_summary=build_ephemeris_tmid_search_summary_for_coverage(
+                times,
+                p_dict,
+                prior=prior,
+                duration_prior=oot_duration_prior,
+                sigma_multiplier=35.0,
+            ),
+            duration_prior=oot_duration_prior,
+        )
         detrend_result = detrend_flux_on_out_of_transit_baseline(
             times,
             flux_values,
@@ -6234,6 +6253,7 @@ def refit_selected_fast_comparison_on_full_lightcurve(
             prior=prior,
             min_side_points=oot_baseline_min_points_per_side,
             airmass=airmass,
+            expected_coverage=oot_expected_coverage,
         )
         if detrend_result.get('applied'):
             fit_flux = np.asarray(detrend_result['flux'], dtype=float)
@@ -14123,6 +14143,27 @@ def fit_airmass_baseline_parameters_on_out_of_transit(
     }
 
 
+def _expected_transit_window_for_oot_airmass(fit, prior=None, expected_coverage=None):
+    for coverage in (expected_coverage, getattr(fit, 'pre_ultranest_transit_coverage', None)):
+        if isinstance(coverage, dict):
+            ingress = coerce_finite_transit_qc_scalar(coverage.get('expected_ingress_time', np.nan))
+            egress = coerce_finite_transit_qc_scalar(coverage.get('expected_egress_time', np.nan))
+            if np.isfinite(ingress) and np.isfinite(egress) and ingress < egress:
+                return float(ingress), float(egress)
+
+    if isinstance(prior, dict):
+        expected_tmid = coerce_finite_transit_qc_scalar(prior.get('tmid', np.nan))
+        if np.isfinite(expected_tmid):
+            duration = estimate_transit_duration_from_prior_geometry(prior)
+            if not np.isfinite(duration) or duration <= 0:
+                duration = estimate_transit_duration_from_fit(fit)
+            if np.isfinite(duration) and duration > 0:
+                half_duration = 0.5 * float(duration)
+                return float(expected_tmid - half_duration), float(expected_tmid + half_duration)
+
+    return None
+
+
 def detrend_flux_on_out_of_transit_baseline(
     times,
     flux_values,
@@ -14132,22 +14173,17 @@ def detrend_flux_on_out_of_transit_baseline(
     depth_fraction=OUT_OF_TRANSIT_BASELINE_DEPTH_FRACTION,
     min_side_points=OUT_OF_TRANSIT_BASELINE_MIN_SIDE_POINTS_DEFAULT,
     airmass=None,
+    expected_coverage=None,
 ):
-    """Divide out a baseline that is linear in time, on top of the fitted airmass term.
+    """Divide out a baseline that is linear in time, optionally on top of the fitted airmass term.
 
     Airmass is curved in time, so a straight line cannot replace exp(a2 * airmass). When airmass
-    is given, the a2 of ``fit`` is kept in the baseline and the line describes what remains.
+    is given, the preceding fit's a2 is carried only if its Tmid lies inside the expected transit
+    window and |a2| > 3 * sigma_a2; otherwise a linear-only baseline (a2 = 0) is used.
     """
     times = np.asarray(times, dtype=float)
     flux_values = np.asarray(flux_values, dtype=float)
     flux_errors = np.asarray(flux_errors, dtype=float)
-    a2, airmass_reference, airmass_trend = 0.0, 0.0, np.ones(times.shape, dtype=float)
-    if airmass is not None and np.shape(airmass) == times.shape:
-        fitted_a2 = coerce_finite_transit_qc_scalar((getattr(fit, 'parameters', None) or {}).get('a2'))
-        candidate = np.asarray(airmass, dtype=float)
-        if np.isfinite(fitted_a2) and np.all(np.isfinite(candidate)):
-            a2, airmass_reference = float(fitted_a2), transit_qc_airmass_reference(candidate)
-            airmass_trend = transit_qc_airmass_trend(a2, candidate, reference=airmass_reference)
     if flux_errors.shape != flux_values.shape:
         flux_errors = np.ones_like(flux_values, dtype=float)
 
@@ -14216,6 +14252,69 @@ def detrend_flux_on_out_of_transit_baseline(
             'pre_points': pre_points,
             'post_points': post_points,
         }
+
+    a2, airmass_reference, airmass_trend = 0.0, 0.0, np.ones(times.shape, dtype=float)
+    if airmass is not None and np.shape(airmass) == times.shape:
+        candidate = np.asarray(airmass, dtype=float)
+        if np.all(np.isfinite(candidate)):
+            fit_params = getattr(fit, 'parameters', None) or {}
+            fit_errors = getattr(fit, 'errors', None) or {}
+            fitted_a2 = coerce_finite_transit_qc_scalar(fit_params.get('a2'))
+            fitted_a2_error = coerce_finite_transit_qc_scalar(fit_errors.get('a2'))
+            fitted_tmid = coerce_finite_transit_qc_scalar(fit_params.get('tmid'))
+            expected_window = _expected_transit_window_for_oot_airmass(
+                fit,
+                prior=prior,
+                expected_coverage=expected_coverage,
+            )
+            tmid_in_window = (
+                expected_window is not None
+                and np.isfinite(fitted_tmid)
+                and expected_window[0] <= fitted_tmid <= expected_window[1]
+            )
+            a2_significant = (
+                np.isfinite(fitted_a2)
+                and np.isfinite(fitted_a2_error)
+                and fitted_a2_error > 0
+                and abs(fitted_a2) > OUT_OF_TRANSIT_BASELINE_AIRMASS_MIN_SIGMA * fitted_a2_error
+            )
+            if tmid_in_window and a2_significant:
+                a2 = float(fitted_a2)
+                airmass_reference = transit_qc_airmass_reference(candidate)
+                airmass_trend = transit_qc_airmass_trend(a2, candidate, reference=airmass_reference)
+                a2_sigma = abs(a2) / float(fitted_a2_error)
+                log_info(
+                    "Out-of-transit baseline detrending: carrying fitted airmass term "
+                    f"a2={a2:.6f} +/- {float(fitted_a2_error):.6f} ({a2_sigma:.2f} sigma; "
+                    f"Tmid={float(fitted_tmid):.6f} inside expected transit window "
+                    f"[{expected_window[0]:.6f}, {expected_window[1]:.6f}])."
+                )
+            else:
+                reasons = []
+                if expected_window is None:
+                    reasons.append("expected transit window unavailable")
+                elif not np.isfinite(fitted_tmid):
+                    reasons.append("preceding fit Tmid non-finite")
+                elif not tmid_in_window:
+                    reasons.append(
+                        f"preceding fit Tmid={float(fitted_tmid):.6f} outside expected transit window "
+                        f"[{expected_window[0]:.6f}, {expected_window[1]:.6f}]"
+                    )
+                if not np.isfinite(fitted_a2):
+                    reasons.append("preceding fit a2 unavailable")
+                elif not np.isfinite(fitted_a2_error) or fitted_a2_error <= 0:
+                    reasons.append("preceding fit a2 uncertainty unavailable")
+                elif not a2_significant:
+                    a2_sigma = abs(float(fitted_a2)) / float(fitted_a2_error)
+                    reasons.append(
+                        f"|a2|={abs(float(fitted_a2)):.6f} <= "
+                        f"{OUT_OF_TRANSIT_BASELINE_AIRMASS_MIN_SIGMA:.1f} sigma "
+                        f"(sigma_a2={float(fitted_a2_error):.6f}, {a2_sigma:.2f} sigma)"
+                    )
+                log_info(
+                    "Out-of-transit baseline detrending: falling back to linear-only baseline "
+                    f"(a2=0; {'; '.join(reasons)})."
+                )
 
     design = np.column_stack((np.ones_like(x), x))
     oot_flux = flux_values[oot_mask] / airmass_trend[oot_mask]
@@ -14890,6 +14989,7 @@ def fit_final_lightcurve_with_oot_baseline_detrending(
         prior=working_prior,
         min_side_points=oot_baseline_min_points_per_side,
         airmass=working_airmass,
+        expected_coverage=pre_ultranest_coverage_assessment,
     )
     if not detrend_result.get('applied'):
         note = f"Skipped; {detrend_result.get('note', 'unable to fit an out-of-transit baseline.')}"

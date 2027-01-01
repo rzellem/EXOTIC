@@ -146,14 +146,20 @@ class ExoplanetWatchObservation():
         self.lightcurve_url = os.path.join(base_uri,self.files['file_lc_png'][2:])
         self.posterior_url = os.path.join(base_uri,self.files['file_po_png'][2:])
 
+    def _mid_transit_time(self):
+        # translate_keys() renames 'Tc' to 'tmid'; keep 'Tc' as a fallback.
+        if 'tmid' in self.parameters:
+            return self.parameters['tmid']
+        return self.parameters.get('Tc', float('nan'))
+
     def __str__(self) -> str:
-        return f"{self.name} light curve @ {self.parameters['Tc']:.4f}"
+        return f"{self.name} light curve @ {self._mid_transit_time():.4f}"
 
     def __repr__(self) -> str:
-        return f"{self.name} light curve @ {self.parameters['Tc']:.4f}"
+        return f"{self.name} light curve @ {self._mid_transit_time():.4f}"
 
     def __rstr__(self) -> str:
-        return f"{self.name} light curve @ {self.parameters['Tc']:.4f}"
+        return f"{self.name} light curve @ {self._mid_transit_time():.4f}"
 
     def get_data(self):
         """ Download the light curve data

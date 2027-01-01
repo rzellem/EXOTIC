@@ -4252,9 +4252,9 @@ def test_fit_final_lightcurve_linear_detrend_does_not_reapply_fixed_airmass_base
 
     times = np.array([-2.0, -1.0, -0.25, 0.0, 0.25, 1.0, 2.0])
     transit_profile = np.array([1.0, 1.0, 1.0, 0.99, 1.0, 1.0, 1.0])
-    flux = (1.03 + 0.02 * times) * transit_profile
     fluxerr = np.full_like(times, 0.01)
     airmass = np.linspace(1.0, 1.3, times.size)
+    flux = (1.03 + 0.02 * times) * np.exp(0.2 * (airmass - airmass.mean())) * transit_profile
     prior = {"rprs": 0.1, "tmid": 0.0, "inc": 89.0, "a0": 1.03, "a1": 1.03, "a2": 0.2}
     bounds = {
         "rprs": [0.0, 0.2],

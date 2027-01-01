@@ -2282,6 +2282,20 @@ def test_parse_aavso_prereduced_overrides_marks_airmass_as_already_corrected(tmp
     assert overrides["airmass_already_corrected"] is True
 
 
+def test_exotic_report_still_needs_the_airmass_fit(tmp_path):
+    """EXOTIC's own DIFF column is the flux before the airmass correction."""
+    pre_reduced_file = tmp_path / "AAVSO_Test-1b.txt"
+    pre_reduced_file.write_text(
+        "#TYPE=EXOPLANET\n"
+        "#SOFTWARE=EXOTIC v4.3.2\n"
+        "#DETREND_PARAMETERS=AIRMASS, AIRMASS CORRECTION FUNCTION\n"
+        "#DATE,DIFF,ERR,DETREND_1,DETREND_2\n"
+        "2461102.76092732,0.979108,0.0386426,1.3811172,0.998\n"
+    )
+
+    assert parse_aavso_prereduced_overrides(pre_reduced_file)["airmass_already_corrected"] is False
+
+
 def test_prereduced_prefers_aavso_obsdate_metadata_over_init_date(tmp_path):
     pre_reduced_file = tmp_path / "aavso_prereduced.txt"
     pre_reduced_file.write_text(

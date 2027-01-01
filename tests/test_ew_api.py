@@ -3,10 +3,8 @@
 Run from the repository root:  python -m unittest discover -s tests -v
 """
 import math
-import sys
 import unittest
 
-from exotic.api import ew
 from exotic.api.ew import ExoplanetWatchObservation
 
 
